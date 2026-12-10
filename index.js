@@ -3294,7 +3294,7 @@ ${DASH_CSS}
     res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('✅ Configuration saved.')}`);
   });
 
-  // ── sticky posts ──────────────────────────────────────────────────────
+    // ── sticky posts ──────────────────────────────────────────────────────
   app.get('/sticky', async (req, res) => {
     const guildId = resolveGuildId(req);
     const allowedGuildIds = req.session.allowedGuildIds || [];
@@ -3303,27 +3303,40 @@ ${DASH_CSS}
     const gSticky = stickyCache[guildId] || {};
     const flash = req.query.flash ? `<div class="flash ${req.query.flash.includes('❌')?'flash-err':'flash-ok'}">${decodeURIComponent(req.query.flash)}</div>` : '';
     const channels = guild ? [...guild.channels.cache.values()].filter(c=>c.type===ChannelType.GuildText).sort((a,b)=>a.name.localeCompare(b.name)) : [];
+    const esc = (s) => String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/"/g,'&quot;');
+    const editId = req.query.edit && gSticky[req.query.edit] ? String(req.query.edit) : '';
+    const editing = editId ? gSticky[editId] : null;
+    const inList = channels.some(c => c.id === editId);
+    const idBoxValue = editId && !inList ? editId : '';
     const existingRows = Object.entries(gSticky).map(([chId, entry]) => {
       const ch = guild?.channels.cache.get(chId);
       return `<tr>
         <td style="white-space:nowrap">#${ch?.name||chId}</td>
         <td style="max-width:280px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--muted);font-size:.85rem;">${entry.content.replace(/</g,'&lt;')}</td>
-        <td><form method="POST" action="/sticky/delete?guild=${guildId}" style="display:inline"><input type="hidden" name="channelId" value="${chId}"><button type="submit" class="btn btn-danger" style="padding:.25rem .6rem;font-size:.75rem;">🗑 Remove</button></form></td>
+        <td style="white-space:nowrap">
+          <a class="btn btn-ghost" style="padding:.25rem .6rem;font-size:.75rem;text-decoration:none;" href="/sticky?guild=${guildId}&edit=${chId}">✏️ Edit</a>
+          <form method="POST" action="/sticky/delete?guild=${guildId}" style="display:inline"><input type="hidden" name="channelId" value="${chId}"><button type="submit" class="btn btn-danger" style="padding:.25rem .6rem;font-size:.75rem;">🗑 Remove</button></form>
+        </td>
       </tr>`;
     }).join('');
     const body = `
       <div class="page-title">STICKY POSTS</div>
       <div class="page-sub">Messages that re-post at the bottom of a channel.</div>
       ${flash}
-      <div class="card"><div class="card-title">Add Sticky Post</div>
+      <div class="card"><div class="card-title">${editing ? 'Edit Sticky Post' : 'Add Sticky Post'}</div>
         <form method="POST" action="/sticky/save?guild=${guildId}">
+          <input type="hidden" name="originalChannelId" value="${esc(editId)}">
           <div class="form-row"><label>Channel</label>
             <select name="channelId"><option value="">— select channel —</option>
-              ${channels.map(c=>`<option value="${c.id}">#${c.name}</option>`).join('')}
+              ${channels.map(c=>`<option value="${c.id}" ${c.id===editId?'selected':''}>#${c.name}</option>`).join('')}
             </select>
           </div>
-          <div class="form-row"><label>Message</label><textarea name="content" placeholder="Your sticky message..." rows="3"></textarea></div>
-          <button type="submit" class="btn btn-primary">📌 Set Sticky</button>
+          <div class="form-row"><label>Or paste a Channel ID (overrides the dropdown)</label>
+            <input type="text" name="channelIdText" value="${esc(idBoxValue)}" placeholder="e.g. 123456789012345678" inputmode="numeric" autocomplete="off">
+          </div>
+          <div class="form-row"><label>Message</label><textarea name="content" placeholder="Your sticky message..." rows="3">${editing ? esc(editing.content) : ''}</textarea></div>
+          <button type="submit" class="btn btn-primary">${editing ? '💾 Save Changes' : '📌 Set Sticky'}</button>
+          ${editing ? `<a class="btn btn-ghost" style="text-decoration:none;margin-left:.5rem;" href="/sticky?guild=${guildId}">Cancel</a>` : ''}
         </form>
       </div>
       ${existingRows ? `<div class="card"><div class="card-title">Active Sticky Posts</div><table><thead><tr><th>Channel</th><th>Message</th><th>Actions</th></tr></thead><tbody>${existingRows}</tbody></table></div>` : ''}`;
@@ -3332,12 +3345,19 @@ ${DASH_CSS}
 
   app.post('/sticky/save', async (req, res) => {
     const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
-    const { channelId, content } = req.body;
-    if (!channelId || !content?.trim()) return res.redirect(`/sticky?guild=${guildId}&flash=${encodeURIComponent('❌ Channel and message are required.')}`);
+    const back = (msg) => res.redirect(`/sticky?guild=${guildId}&flash=${encodeURIComponent(msg)}`);
+    const channelId = (req.body.channelIdText || '').trim() || (req.body.channelId || '').trim();
+    const originalId = (req.body.originalChannelId || '').trim();
+    const content = (req.body.content || '').trim();
+    if (!channelId || !content) return back('❌ Channel and message are required.');
+    if (!/^\d{17,20}$/.test(channelId)) return back('❌ That does not look like a valid channel ID.');
+    const ch = client.guilds.cache.get(guildId)?.channels.cache.get(channelId);
+    if (!ch || !ch.isTextBased()) return back('❌ That ID is not a text channel in this server.');
     if (!stickyCache[guildId]) stickyCache[guildId] = {};
-    stickyCache[guildId][channelId] = { content: content.trim() };
+    if (originalId && originalId !== channelId) delete stickyCache[guildId][originalId];
+    stickyCache[guildId][channelId] = { content };
     await saveSticky(stickyCache);
-    res.redirect(`/sticky?guild=${guildId}&flash=${encodeURIComponent('✅ Sticky post saved.')}`);
+    back('✅ Sticky post saved.');
   });
   app.post('/sticky/delete', async (req, res) => {
     const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
