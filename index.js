@@ -8,6 +8,7 @@ const path   = require('path');
 const crypto = require('crypto');
 const { MongoClient } = require('mongodb');
 const poolModule = require('./pool');
+const stickyCommand = require('./sticky-command');
 
 // ===========================================================================
 //  MONGODB CONNECTION
@@ -1884,9 +1885,11 @@ const commands = [
     .addSubcommand(sub => sub.setName('status').setDescription('List locked voice channels (Manage Server)'))
     .addSubcommand(sub => sub.setName('panel').setDescription('Post the Enter Password panel in this channel (Manage Server)')),
   poolModule.command,
+  stickyCommand.command,
 ].map(cmd => cmd.toJSON());
 
 poolModule.init(client, () => db);
+stickyCommand.init(client, () => stickyCache, saveSticky);
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
