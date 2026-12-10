@@ -2363,14 +2363,40 @@ async function saveSticky(d) {
 }
 
 const stickyLastMsg = {};
+const stickyBusy = {};   // channelId -> true while a repost is running
+const stickyAgain = {};  // channelId -> true if more messages arrived meanwhile
+
+async function repostSticky(channel, content) {
+  // Remove any old sticky copies the bot posted recently (survives restarts)
+  const recent = await channel.messages.fetch({ limit: 25 }).catch(() => null);
+  if (recent) {
+    const old = recent.filter(m => m.author.id === client.user.id && m.content.startsWith('📌 '));
+    for (const m of old.values()) await m.delete().catch(() => {});
+  }
+  const sent = await channel.send({ content: `📌 ${content}` });
+  stickyLastMsg[channel.id] = sent.id;
+}
+
 client.on('messageCreate', async msg => {
   if (msg.author.bot || !msg.guildId) return;
   const gSticky = stickyCache[msg.guildId]; if (!gSticky) return;
   const entry = gSticky[msg.channelId]; if (!entry?.content) return;
+
+  const chId = msg.channelId;
+  if (stickyBusy[chId]) { stickyAgain[chId] = true; return; }
+  stickyBusy[chId] = true;
   try {
-    if (stickyLastMsg[msg.channelId]) { const old = await msg.channel.messages.fetch(stickyLastMsg[msg.channelId]).catch(()=>null); if (old) await old.delete().catch(()=>{}); }
-    const sent = await msg.channel.send({ content:`📌 ${entry.content}` }); stickyLastMsg[msg.channelId] = sent.id;
-  } catch {}
+    do {
+      stickyAgain[chId] = false;
+      const latest = stickyCache[msg.guildId]?.[chId];
+      if (!latest?.content) break;
+      await repostSticky(msg.channel, latest.content);
+    } while (stickyAgain[chId]);
+  } catch (err) {
+    console.error('[sticky] repost failed:', err.message);
+  } finally {
+    stickyBusy[chId] = false;
+  }
 });
 
 // ===========================================================================
