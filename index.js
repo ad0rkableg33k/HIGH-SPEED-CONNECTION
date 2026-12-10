@@ -7,6 +7,7 @@ require('dotenv').config();
 const path   = require('path');
 const crypto = require('crypto');
 const { MongoClient } = require('mongodb');
+const poolModule = require('./pool');
 
 // ===========================================================================
 //  MONGODB CONNECTION
@@ -1882,7 +1883,10 @@ const commands = [
       .addChannelOption(opt => opt.setName('channel').setDescription('Voice channel (defaults to the one you are in)').addChannelTypes(ChannelType.GuildVoice).setRequired(false)))
     .addSubcommand(sub => sub.setName('status').setDescription('List locked voice channels (Manage Server)'))
     .addSubcommand(sub => sub.setName('panel').setDescription('Post the Enter Password panel in this channel (Manage Server)')),
+  poolModule.command,
 ].map(cmd => cmd.toJSON());
+
+poolModule.init(client, () => db);
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
