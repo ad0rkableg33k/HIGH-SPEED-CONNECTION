@@ -1135,36 +1135,59 @@ client.on('interactionCreate', async (interaction) => {
       await saveTR(tr); return interaction.update(buildTempRolesSetupMessage(guildId));
     }
     if (id === 'setup:tr:addtimed') {
-      const modal = new ModalBuilder().setCustomId('setup:tr:addtimed:modal').setTitle('Add Timed Role');
-      modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('roleId').setLabel('Role ID').setStyle(TextInputStyle.Short).setRequired(true)), new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('duration').setLabel('Duration (minutes)').setStyle(TextInputStyle.Short).setRequired(true).setValue('30')));
+      const modal = new ModalBuilder().setCustomId('setup:tr:addtimed:modal').setTitle('Add Role Button');
+      modal.addComponents(
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('name').setLabel('Button name (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(60)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('adds').setLabel('Role ID(s) to ADD (comma separated)').setStyle(TextInputStyle.Short).setRequired(false)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('removes').setLabel('Role ID(s) to REMOVE (optional)').setStyle(TextInputStyle.Short).setRequired(false)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('duration').setLabel('Minutes (0 = permanent)').setStyle(TextInputStyle.Short).setRequired(true).setValue('30')),
+      );
       return interaction.showModal(modal);
     }
     if (id === 'setup:tr:addtimed:modal') {
-      const tr = await loadTR(); if (!tr[guildId]) tr[guildId] = {}; if (!tr[guildId].timedRoles) tr[guildId].timedRoles = [];
-      const roleId = interaction.fields.getTextInputValue('roleId')?.trim();
-      if (!roleId) return interaction.reply({ content: '❌ Role ID required.', flags: MessageFlags.Ephemeral });
-      tr[guildId].timedRoles.push({ roleId, durationMinutes: parseInt(interaction.fields.getTextInputValue('duration')) || 30 });
-      await saveTR(tr); return interaction.update(buildTempRolesSetupMessage(guildId));
+      const adds = parseRoleIds(interaction.fields.getTextInputValue('adds'));
+      const removes = parseRoleIds(interaction.fields.getTextInputValue('removes')).filter(r => !adds.includes(r));
+      if (!adds.length && !removes.length) return interaction.reply({ content: '❌ Enter at least one role ID.', flags: MessageFlags.Ephemeral });
+      const missing = [...adds, ...removes].filter(rid => !interaction.guild.roles.cache.has(rid));
+      if (missing.length) return interaction.reply({ content: `❌ Role ID(s) not found in this server: ${missing.join(', ')}`, flags: MessageFlags.Ephemeral });
+      let mins = parseInt(interaction.fields.getTextInputValue('duration'), 10);
+      if (isNaN(mins) || mins < 0) mins = 30;
+      mins = Math.min(mins, 10080);
+      const rule = normalizeTimedRule({
+        id: newRuleId(),
+        name: interaction.fields.getTextInputValue('name')?.trim() || '',
+        mode: removes.length ? 'swap' : 'add',
+        addRoleIds: adds, removeRoleIds: removes,
+        permanent: mins === 0, durationMinutes: mins || 30,
+      });
+      if (!tempRolesCache[guildId]) tempRolesCache[guildId] = {};
+      const rules = getTimedRules(guildId); rules.push(rule); tempRolesCache[guildId].timedRoles = rules;
+      const ok = await saveTR(tempRolesCache);
+      if (!ok) return interaction.reply({ content: '❌ Save failed — check the bot logs.', flags: MessageFlags.Ephemeral });
+      return interaction.update(buildTempRolesSetupMessage(guildId));
     }
     if (id === 'setup:tr:postbutton') {
-      const modal = new ModalBuilder().setCustomId('setup:tr:postbutton:modal').setTitle('Post Timed Role Button');
+      const modal = new ModalBuilder().setCustomId('setup:tr:postbutton:modal').setTitle('Post Role Button');
       modal.addComponents(
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('roleId').setLabel('Role ID').setStyle(TextInputStyle.Short).setRequired(true)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('channelId').setLabel('Channel ID to post button in').setStyle(TextInputStyle.Short).setRequired(true)),
-        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('label').setLabel('Button label').setStyle(TextInputStyle.Short).setRequired(false).setValue('Get Role')),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('number').setLabel('Button # (from the numbered list)').setStyle(TextInputStyle.Short).setRequired(true).setValue('1')),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('channelId').setLabel('Channel ID to post the button in').setStyle(TextInputStyle.Short).setRequired(true)),
+        new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('label').setLabel('Button text (optional)').setStyle(TextInputStyle.Short).setRequired(false).setMaxLength(80)),
         new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('message').setLabel('Message above button (optional)').setStyle(TextInputStyle.Paragraph).setRequired(false)),
       );
       return interaction.showModal(modal);
     }
     if (id === 'setup:tr:postbutton:modal') {
-      const roleId = interaction.fields.getTextInputValue('roleId')?.trim();
-      const channelId = interaction.fields.getTextInputValue('channelId')?.trim();
-      const label = interaction.fields.getTextInputValue('label')?.trim() || 'Get Role';
-      const message = interaction.fields.getTextInputValue('message')?.trim() || null;
-      const ch = interaction.guild.channels.cache.get(channelId);
-      if (!ch) return interaction.reply({ content: '❌ Channel not found.', flags: MessageFlags.Ephemeral });
-      await ch.send({ content: message || undefined, components: [new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId(`temprole:${roleId}`).setLabel(label).setStyle(ButtonStyle.Primary))] });
-      return interaction.reply({ content: `✅ Button posted in <#${channelId}>!`, flags: MessageFlags.Ephemeral });
+      const rules = getTimedRules(guildId);
+      const n = parseInt(interaction.fields.getTextInputValue('number'), 10);
+      const rule = rules[n - 1];
+      if (!rule) return interaction.reply({ content: `❌ There's no button #${isNaN(n) ? '?' : n} — check the numbers in the list.`, flags: MessageFlags.Ephemeral });
+      const channelId = (interaction.fields.getTextInputValue('channelId').match(/\d{17,20}/) || [])[0];
+      const ch = channelId ? interaction.guild.channels.cache.get(channelId) : null;
+      if (!ch || !ch.isTextBased()) return interaction.reply({ content: '❌ Channel not found (or not a text channel).', flags: MessageFlags.Ephemeral });
+      try {
+        await postTimedRoleButton(ch, rule, interaction.fields.getTextInputValue('label')?.trim(), interaction.fields.getTextInputValue('message')?.trim());
+      } catch (err) { return interaction.reply({ content: `❌ Couldn't post there: ${err.message}`, flags: MessageFlags.Ephemeral }); }
+      return interaction.reply({ content: `✅ Button posted in <#${ch.id}>!`, flags: MessageFlags.Ephemeral });
     }
 
     if (id === 'setup:sticky:add') {
@@ -1212,11 +1235,15 @@ function buildSpeedMatchSetupMessage(guildId) {
 
 function buildTempRolesSetupMessage(guildId) {
   const cfg = tempRolesCache[guildId] || {};
+  const rules = getTimedRules(guildId);
+  const list = rules.length
+    ? rules.map((r, i) => `**${i + 1}.** ${r.name ? `**${r.name}** — ` : ''}${describeRule(r)}`).join('\n').slice(0, 1800)
+    : 'None yet';
   const embed = new EmbedBuilder().setColor(0x2b2d31).setTitle('🎭 Temp Roles — Setup')
-    .setDescription(`**VC Role:** ${cfg.vcRoleId ? `<@&${cfg.vcRoleId}>` : 'Not set'}\n**Announce Channel:** ${cfg.announceChannelId ? `<#${cfg.announceChannelId}>` : 'Not set'}\n**VC Text Channel:** ${cfg.vcTextChannelId ? `<#${cfg.vcTextChannelId}>` : 'Not set'}\n**Timed Roles:** ${cfg.timedRoles?.length ? cfg.timedRoles.map(r => `<@&${r.roleId}> (${r.durationMinutes}m)`).join(', ') : 'None'}\n\n> VC Role is applied on join/removed on leave. Timed roles are given via button click and expire automatically.`);
+    .setDescription(`**VC Role:** ${cfg.vcRoleId ? `<@&${cfg.vcRoleId}>` : 'Not set'}\n**Announce Channel:** ${cfg.announceChannelId ? `<#${cfg.announceChannelId}>` : 'Not set'}\n**VC Text Channel:** ${cfg.vcTextChannelId ? `<#${cfg.vcTextChannelId}>` : 'Not set'}\n\n**Role Buttons:**\n${list}\n\n> VC Role is applied on join/removed on leave. Role buttons can add roles, or add + remove (swap), temporarily or permanently. Full editor is on the Dashboard.`);
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('setup:tr:vcconfig').setLabel('🔊 VC Role Config').setStyle(ButtonStyle.Secondary),
-    new ButtonBuilder().setCustomId('setup:tr:addtimed').setLabel('⏱ Add Timed Role').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('setup:tr:addtimed').setLabel('➕ Add Role Button').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('setup:tr:postbutton').setLabel('📤 Post Button').setStyle(ButtonStyle.Secondary),
     new ButtonBuilder().setCustomId('setup:main').setLabel('⬅ Back').setStyle(ButtonStyle.Secondary),
   );
@@ -1327,21 +1354,16 @@ client.on('interactionCreate', async (interaction) => {
   }
 
   if (interaction.customId.startsWith('temprole:')) {
-    const roleId = interaction.customId.replace('temprole:', '');
-    const tr = await loadTR();
-    const cfg = tr[interaction.guildId];
-    const rule = cfg?.timedRoles?.find(r => r.roleId === roleId);
-    if (!rule) return await interaction.reply({ content: '❌ Role not found.', ephemeral: true });
-    const member = interaction.member;
-    const key = `${interaction.guildId}:${interaction.user.id}:${roleId}`;
-    if (timedRoleTimers.has(key)) return await interaction.reply({ content: `⏳ You already have this role. It will expire automatically.`, ephemeral: true });
-    await member.roles.add(roleId, `HSC: timed role (${rule.durationMinutes}m)`).catch(() => {});
-    await interaction.reply({ content: `✅ You've been given the <@&${roleId}> role for ${rule.durationMinutes} minute(s).`, ephemeral: true });
-    const timer = setTimeout(async () => {
-      await member.roles.remove(roleId, 'HSC: timed role expired').catch(() => {});
-      timedRoleTimers.delete(key);
-    }, rule.durationMinutes * 60 * 1000);
-    timedRoleTimers.set(key, timer);
+    try { await handleTempRoleButton(interaction); }
+    catch (err) {
+      console.error('[temproles] button error:', err);
+      try {
+        const content = '❌ Something went wrong — try again in a moment.';
+        if (interaction.deferred || interaction.replied) await interaction.editReply({ content });
+        else await interaction.reply({ content, flags: MessageFlags.Ephemeral });
+      } catch {}
+    }
+    return;
   }
 });
 
@@ -2298,6 +2320,7 @@ async function main() {
     loadAllDescriptions(),
     loadVcShuffleConfig(),
     loadTR(),       // temp roles (was never loaded at startup)
+    loadTRGrants(), // active temporary role grants (survive restarts)
     loadSticky(),   // sticky posts
     loadVcPw(),     // vc passwords (config + active locks)
   ]);
@@ -2307,6 +2330,7 @@ async function main() {
     console.log(`[startup] Logged in as ${client.user.tag}`);
     await registerCommands();
     startVcPwSweeper();
+    startTempRoleSweeper();
     const guild = await client.guilds.fetch(GUILD_ID).catch(() => null);
     if (guild) {
       await guild.channels.fetch().catch(() => {});
@@ -2416,7 +2440,178 @@ async function saveTR(d) {
   return dbSet('temp_roles', d);
 }
 
-const timedRoleTimers = new Map();
+// ── Role buttons: add / add+remove (swap), temporary or permanent ──────────
+// Rule shape: { id, name, mode:'add'|'swap', addRoleIds[], removeRoleIds[],
+//               permanent, durationMinutes, restoreOnExpire }
+// Old rules ({ roleId, durationMinutes }) are upgraded on the fly, and their
+// already-posted buttons (customId temprole:<roleId>) keep working.
+// Temporary grants are saved in MongoDB (temp_role_grants) and swept every 30s,
+// so a bot restart can no longer strand a temporary role on someone.
+const TR_GRANTS_COLL = 'temp_role_grants';
+let tempRoleGrants = [];
+async function loadTRGrants() {
+  const v = await dbGet(TR_GRANTS_COLL);
+  tempRoleGrants = Array.isArray(v) ? v : [];
+  return tempRoleGrants;
+}
+async function saveTRGrants() { return dbSet(TR_GRANTS_COLL, tempRoleGrants); }
+
+function trEsc(s) {
+  return String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+}
+function parseRoleIds(str) { return [...new Set(String(str || '').match(/\d{17,20}/g) || [])]; }
+function newRuleId() { return 'r' + crypto.randomBytes(4).toString('hex'); }
+
+function normalizeTimedRule(r) {
+  const addRoleIds = Array.isArray(r.addRoleIds) ? r.addRoleIds : (r.roleId ? [r.roleId] : []);
+  const mode = r.mode === 'swap' ? 'swap' : 'add';
+  return {
+    id: r.id || r.roleId || newRuleId(),
+    name: r.name || '',
+    mode,
+    addRoleIds,
+    removeRoleIds: mode === 'swap' && Array.isArray(r.removeRoleIds) ? r.removeRoleIds : [],
+    permanent: !!r.permanent,
+    durationMinutes: parseInt(r.durationMinutes) || 30,
+    restoreOnExpire: !!r.restoreOnExpire,
+  };
+}
+function getTimedRules(guildId) {
+  const cfg = tempRolesCache[guildId];
+  if (!cfg || !Array.isArray(cfg.timedRoles)) return [];
+  cfg.timedRoles = cfg.timedRoles.map(normalizeTimedRule);
+  return cfg.timedRoles;
+}
+function describeRule(r) {
+  const adds = r.addRoleIds.map(id => `<@&${id}>`).join(' ');
+  const removes = r.mode === 'swap' && r.removeRoleIds.length ? r.removeRoleIds.map(id => `<@&${id}>`).join(' ') : '';
+  return [adds && `➕ ${adds}`, removes && `➖ ${removes}`, r.permanent ? '♾️ Permanent' : `⏱ ${r.durationMinutes}m`].filter(Boolean).join(' · ');
+}
+function defaultButtonMessage(guild, rule) {
+  const nm = id => `**${guild.roles.cache.get(id)?.name || 'a role'}**`;
+  const adds = rule.addRoleIds.map(nm).join(', ');
+  const removes = rule.mode === 'swap' && rule.removeRoleIds.length ? rule.removeRoleIds.map(nm).join(', ') : '';
+  const dur = rule.permanent ? '' : ` for ${rule.durationMinutes} minute(s)`;
+  if (!adds) return `Click the button below to remove ${removes}.`;
+  return `Click the button below to get ${adds}${dur}${removes ? ` (this will remove ${removes})` : ''}.`;
+}
+async function postTimedRoleButton(ch, rule, label, message) {
+  const btn = new ButtonBuilder()
+    .setCustomId(`temprole:${rule.id}`)
+    .setLabel((label || rule.name || 'Get Role').slice(0, 80))
+    .setStyle(ButtonStyle.Primary);
+  return ch.send({
+    content: (message && message.trim()) || defaultButtonMessage(ch.guild, rule),
+    components: [new ActionRowBuilder().addComponents(btn)],
+    allowedMentions: { parse: [] },
+  });
+}
+
+async function handleTempRoleButton(interaction) {
+  if (!interaction.guild) return;
+  const guild = interaction.guild;
+  const ruleId = interaction.customId.slice('temprole:'.length);
+  const rule = getTimedRules(guild.id).find(r => r.id === ruleId);
+  if (!rule) return interaction.reply({ content: "❌ This button isn't set up anymore. Ask staff to repost it.", flags: MessageFlags.Ephemeral });
+
+  await interaction.deferReply({ flags: MessageFlags.Ephemeral });
+  const reply = (content) => interaction.editReply({ content, allowedMentions: { parse: [] } });
+
+  const member = await guild.members.fetch(interaction.user.id).catch(() => null);
+  if (!member) return reply("❌ I couldn't load your member info — try again.");
+  const me = guild.members.me || await guild.members.fetchMe().catch(() => null);
+  if (!me || !me.permissions.has(PermissionFlagsBits.ManageRoles)) return reply('❌ I need the **Manage Roles** permission to do that. Ask staff to fix my permissions.');
+
+  const addIds = rule.addRoleIds;
+  const removeIds = rule.mode === 'swap' ? rule.removeRoleIds.filter(id => !addIds.includes(id)) : [];
+
+  // Bot must be able to manage every role involved (exists, not managed, below the bot's top role)
+  const blocked = [...addIds, ...removeIds].filter(id => {
+    const role = guild.roles.cache.get(id);
+    return !role || role.managed || me.roles.highest.comparePositionTo(role) <= 0;
+  });
+  if (blocked.length) {
+    return reply(`❌ I can't manage ${blocked.map(id => guild.roles.cache.has(id) ? `<@&${id}>` : '(a deleted role)').join(', ')}. Staff: make sure my role sits above those roles and that none were deleted.`);
+  }
+
+  // Temporary + already active -> just tell them when it ends (no stacking / no extending)
+  if (!rule.permanent) {
+    const idx = tempRoleGrants.findIndex(g => g.guildId === guild.id && g.userId === member.id && g.ruleId === rule.id);
+    if (idx !== -1) {
+      const g = tempRoleGrants[idx];
+      const added = g.addedRoleIds || [];
+      if (!added.length || added.some(id => member.roles.cache.has(id))) {
+        return reply(`⏳ You already have this — it ends <t:${Math.floor(g.expiresAt / 1000)}:R>.`);
+      }
+      tempRoleGrants.splice(idx, 1); await saveTRGrants(); // stale grant (role was removed by hand)
+    }
+  }
+
+  const toAdd = addIds.filter(id => !member.roles.cache.has(id));
+  const toRemove = removeIds.filter(id => member.roles.cache.has(id));
+  if (!toAdd.length && !toRemove.length) return reply("✅ You already have this — nothing to change!");
+
+  const reason = `HSC role button${rule.name ? ` (${rule.name})` : ''}`;
+  try {
+    if (toAdd.length) await member.roles.add(toAdd, reason);
+    if (toRemove.length) await member.roles.remove(toRemove, reason);
+  } catch (err) {
+    console.error('[temproles] role change failed:', err.message);
+    return reply(`❌ Discord wouldn't let me change your roles: ${err.message}`);
+  }
+
+  let expiresAt = null;
+  if (!rule.permanent) {
+    const restoreRoleIds = rule.restoreOnExpire ? toRemove : [];
+    if (toAdd.length || restoreRoleIds.length) {
+      expiresAt = Date.now() + rule.durationMinutes * 60 * 1000;
+      tempRoleGrants.push({ id: crypto.randomBytes(6).toString('hex'), guildId: guild.id, userId: member.id, ruleId: rule.id, addedRoleIds: toAdd, restoreRoleIds, expiresAt, attempts: 0 });
+      await saveTRGrants();
+    }
+  }
+
+  const parts = [];
+  if (toAdd.length) parts.push(`➕ Added ${toAdd.map(id => `<@&${id}>`).join(' ')}`);
+  if (toRemove.length) parts.push(`➖ Removed ${toRemove.map(id => `<@&${id}>`).join(' ')}`);
+  const tail = rule.permanent ? ' — permanently.' : expiresAt ? ` — ends <t:${Math.floor(expiresAt / 1000)}:R>.` : '.';
+  return reply(`✅ ${parts.join(' · ')}${tail}`);
+}
+
+let tempRoleSweeping = false;
+async function tempRoleSweep() {
+  if (tempRoleSweeping || !client.isReady()) return;
+  tempRoleSweeping = true;
+  try {
+    const now = Date.now();
+    const due = tempRoleGrants.filter(g => g.expiresAt <= now);
+    if (!due.length) return;
+    const done = new Set();
+    for (const g of due) {
+      const guild = client.guilds.cache.get(g.guildId);
+      if (!guild) { done.add(g.id); continue; } // bot left that server
+      let member = null; let gone = false;
+      try { member = await guild.members.fetch(g.userId); }
+      catch (err) { if (err?.code === 10007 || err?.code === 10013) gone = true; }
+      if (gone) { done.add(g.id); continue; } // member left — nothing to undo
+      try {
+        if (!member) throw new Error('member fetch failed');
+        if (g.addedRoleIds?.length) await member.roles.remove(g.addedRoleIds, 'HSC: role button expired');
+        if (g.restoreRoleIds?.length) await member.roles.add(g.restoreRoleIds, 'HSC: role button expired (restoring)');
+        done.add(g.id);
+      } catch (err) {
+        g.attempts = (g.attempts || 0) + 1;
+        console.error(`[temproles] expiry failed for ${g.userId} (attempt ${g.attempts}):`, err.message);
+        if (g.attempts >= 5) done.add(g.id);
+      }
+    }
+    tempRoleGrants = tempRoleGrants.filter(g => !done.has(g.id));
+    await saveTRGrants();
+  } finally { tempRoleSweeping = false; }
+}
+function startTempRoleSweeper() {
+  setTimeout(() => tempRoleSweep().catch(() => {}), 10 * 1000);
+  setInterval(() => tempRoleSweep().catch(() => {}), 30 * 1000);
+}
 
 client.on('voiceStateUpdate', async (oldState, newState) => {
   const guildId = newState.guild?.id || oldState.guild?.id;
@@ -3384,70 +3579,26 @@ ${DASH_CSS}
     const tagRoleIds   = cfg.tagRoleIds || [];
     const roleOpts  = (sel) => roles.map(r => `<option value="${r.id}" ${r.id===sel?'selected':''}>${r.name}</option>`).join('');
     const chanOpts  = (sel) => textChannels.map(c => `<option value="${c.id}" ${c.id===sel?'selected':''}>#${c.name}</option>`).join('');
-    const timedRows = (cfg.timedRoles || []).map((r, i) => {
-      const role = guild?.roles.cache.get(r.roleId);
-      return `<tr>
-        <td><span style="color:var(--magenta)">@${role?.name || r.roleId}</span></td>
-        <td>${r.durationMinutes} min</td>
-        <td>
-          <form method="POST" action="/temproles/timed/postbutton?guild=${guildId}" style="display:flex;gap:.35rem;align-items:center;flex-wrap:wrap;">
-            <input type="hidden" name="roleId" value="${r.roleId}">
-            <input type="hidden" name="durationMinutes" value="${r.durationMinutes}">
-            <select name="channelId" style="flex:1;min-width:110px;padding:.2rem .4rem;font-size:.78rem;">
-              <option value="">— channel —</option>${chanOpts('')}
-            </select>
-            <input type="text" name="label" value="Get Role" style="width:80px;padding:.2rem .4rem;font-size:.78rem;">
-            <button type="submit" class="btn btn-ghost" style="padding:.2rem .5rem;font-size:.75rem;">📤 Post</button>
-          </form>
-        </td>
-        <td><form method="POST" action="/temproles/timed/delete?guild=${guildId}"><input type="hidden" name="index" value="${i}"><button type="submit" class="btn btn-danger" style="padding:.2rem .5rem;font-size:.75rem;">🗑</button></form></td>
-      </tr>`;
-    }).join('');
-    const body = `
-      <div class="page-title">TEMP ROLES</div>
-      <div class="page-sub">VC presence roles and timed button roles.</div>
-      ${flash}
-      <form method="POST" action="/temproles/vc/save?guild=${guildId}">
-        <div class="card"><div class="card-title">VC Role — Applied on Join, Removed on Leave</div>
-          <div class="form-row"><label>Role to apply on VC join</label>
-            <select name="vcRoleId"><option value="">— none —</option>${roleOpts(cfg.vcRoleId)}</select>
-          </div>
-          <div class="form-row"><label>Monitored voice channels (blank = all VCs)</label>
-            <div style="max-height:180px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;background:var(--surface2);">
-              ${voiceChannels.map(c => `<label style="display:flex;align-items:center;gap:.6rem;padding:.35rem .75rem;font-size:.84rem;cursor:pointer;">
-                <input type="checkbox" name="monitoredChannelIds" value="${c.id}" ${monitoredIds.includes(c.id) ? 'checked' : ''}> 🔊 ${c.name}
-              </label>`).join('')}
-            </div>
-          </div>
-          <div class="form-row"><label>Roles to @tag in join message</label>
-            <div style="max-height:160px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;background:var(--surface2);">
-              ${roles.map(r => `<label style="display:flex;align-items:center;gap:.6rem;padding:.35rem .75rem;font-size:.84rem;cursor:pointer;">
-                <input type="checkbox" name="tagRoleIds" value="${r.id}" ${tagRoleIds.includes(r.id) ? 'checked' : ''}> @${r.name}
-              </label>`).join('')}
-            </div>
-          </div>
-          <div class="form-row"><label>VC text channel</label>
-            <select name="vcTextChannelId"><option value="">— none —</option>${chanOpts(cfg.vcTextChannelId)}</select>
-          </div>
-          <div class="form-row"><label>Announcement channel (0→1 person only)</label>
-            <select name="announceChannelId"><option value="">— none —</option>${chanOpts(cfg.announceChannelId)}</select>
-          </div>
-          <div class="form-row"><label>Custom join message</label>
-            <input type="text" name="announceMsg" value="${(cfg.announceMsg||'').replace(/"/g,'&quot;')}" placeholder="{user} joined {channel}! {roles}">
-          </div>
-          <button type="submit" class="btn btn-primary">💾 Save VC Role Config</button>
-        </div>
-      </form>
-      <form method="POST" action="/temproles/timed/save?guild=${guildId}">
-        <div class="card"><div class="card-title">Add Timed Button Role</div>
-          <div class="form-row"><label>Role</label>
-            <select name="roleId"><option value="">— select role —</option>${roleOpts('')}</select>
-          </div>
-          <div class="form-row"><label>Duration (minutes)</label><input type="number" name="durationMinutes" value="30" min="1" max="10080"></div>
-          <button type="submit" class="btn btn-primary">➕ Add Timed Role</button>
-        </div>
-      </form>
-      ${timedRows ? `<div class="card"><div class="card-title">Active Timed Roles</div><table><thead><tr><th>Role</th><th>Duration</th><th>Post button to…</th><th></th></tr></thead><tbody>${timedRows}</tbody></table></div>` : ''}`;
+    const rules = getTimedRules(guildId);
+    const editRule = req.query.edit ? rules.find(r => r.id === String(req.query.edit)) : null;
+    const f = editRule || { id: '', name: '', mode: 'add', addRoleIds: [], removeRoleIds: [], permanent: false, durationMinutes: 30, restoreOnExpire: false };
+    const activeGrants = tempRoleGrants.filter(g => g.guildId === guildId).length;
+    const roleName = (id) => guild?.roles.cache.get(id)?.name;
+    const rolePills = (ids) => ids.length
+      ? ids.map(id => `<span class="tag">${roleName(id) ? '@' + trEsc(roleName(id)) : '<i style="color:var(--muted)">deleted role</i>'}</span>`).join('')
+      : '<span style="color:var(--muted)">—</span>';
+    const roleChecklist = (listId, fieldName, selected) => `
+      <input type="text" placeholder="Search roles..." oninput="trFilter(this,'${listId}')" style="margin-bottom:.35rem;">
+      <div id="${listId}" style="max-height:170px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;background:var(--surface2);">
+        ${roles.map(r => `<label style="display:flex;align-items:center;gap:.6rem;padding:.35rem .75rem;font-size:.84rem;cursor:pointer;">
+          <input type="checkbox" name="${fieldName}" value="${r.id}" ${selected.includes(r.id) ? 'checked' : ''}> @${trEsc(r.name)}
+        </label>`).join('')}
+      </div>`;
+    const radioStyle = 'display:flex;align-items:center;gap:.6rem;font-size:.88rem;cursor:pointer;padding:.15rem 0;';
+
+    const timedFormHtml = `
+      ${timedFormHtml}
+      ${rulesHtml}`;
     res.send(renderLayout({ title: 'Temp Roles', guildId, currentPath: '/temproles', allowedGuildIds, username: req.session.userTag, body }));
   });
 
@@ -3466,34 +3617,57 @@ ${DASH_CSS}
   });
   app.post('/temproles/timed/save', async (req, res) => {
     const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
-    const { roleId, durationMinutes } = req.body;
-    if (!roleId) return res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent('❌ Select a role.')}`);
+    const back = (msg) => res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent(msg)}`);
+    const guild = client.guilds.cache.get(guildId);
+    const toArr = (v) => v ? (Array.isArray(v) ? v : [v]) : [];
+    const valid = (id) => /^\d{17,20}$/.test(id) && !!guild?.roles.cache.has(id);
+    const mode = req.body.mode === 'swap' ? 'swap' : 'add';
+    const addRoleIds = toArr(req.body.addRoleIds).filter(valid);
+    const removeRoleIds = mode === 'swap' ? toArr(req.body.removeRoleIds).filter(valid).filter(id => !addRoleIds.includes(id)) : [];
+    if (mode === 'add' && !addRoleIds.length) return back('❌ Pick at least one role to add.');
+    if (mode === 'swap' && !addRoleIds.length && !removeRoleIds.length) return back('❌ Pick at least one role to add or remove.');
+    const permanent = req.body.durationType === 'permanent';
+    let mins = parseInt(req.body.durationMinutes, 10);
+    if (isNaN(mins) || mins < 1) mins = 30;
+    mins = Math.min(mins, 10080);
+
     if (!tempRolesCache[guildId]) tempRolesCache[guildId] = {};
-    if (!tempRolesCache[guildId].timedRoles) tempRolesCache[guildId].timedRoles = [];
-    tempRolesCache[guildId].timedRoles.push({ roleId, durationMinutes: parseInt(durationMinutes) || 30 });
-    await saveTR(tempRolesCache);
-    res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent('✅ Timed role added.')}`);
+    const rules = getTimedRules(guildId);
+    const existingIdx = req.body.ruleId ? rules.findIndex(r => r.id === String(req.body.ruleId)) : -1;
+    const rule = normalizeTimedRule({
+      id: existingIdx !== -1 ? rules[existingIdx].id : newRuleId(),
+      name: (req.body.name || '').trim().slice(0, 60),
+      mode, addRoleIds, removeRoleIds, permanent, durationMinutes: mins,
+      restoreOnExpire: mode === 'swap' && !permanent && req.body.restoreOnExpire === 'on',
+    });
+    if (existingIdx !== -1) rules[existingIdx] = rule; else rules.push(rule);
+    tempRolesCache[guildId].timedRoles = rules;
+    const ok = await saveTR(tempRolesCache);
+    if (!ok) return back('❌ Save failed — check the bot logs.');
+    back(existingIdx !== -1 ? '✅ Role button updated.' : '✅ Role button created.');
   });
   app.post('/temproles/timed/postbutton', async (req, res) => {
     const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
-    const { roleId, channelId, label, durationMinutes } = req.body;
-    if (!channelId) return res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent('❌ Select a channel to post to.')}`);
+    const back = (msg) => res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent(msg)}`);
+    const { ruleId, channelId, label, message } = req.body;
+    if (!channelId) return back('❌ Select a channel to post to.');
     const guild = client.guilds.cache.get(guildId);
     const ch = guild?.channels.cache.get(channelId);
-    if (!ch) return res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent('❌ Channel not found.')}`);
+    if (!ch || !ch.isTextBased()) return back('❌ Channel not found.');
+    const rule = getTimedRules(guildId).find(r => r.id === String(ruleId));
+    if (!rule) return back('❌ Role button not found.');
     try {
-      const role = guild.roles.cache.get(roleId);
-      const btn = new ButtonBuilder().setCustomId(`temprole:${roleId}`).setLabel(label?.trim() || 'Get Role').setStyle(ButtonStyle.Primary);
-      await ch.send({ content: `Click the button below to receive the **${role?.name || 'role'}** for ${durationMinutes} minute(s).`, components: [new ActionRowBuilder().addComponents(btn)] });
-      res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent('✅ Button posted to #' + ch.name)}`);
-    } catch (err) { res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent('❌ Error: ' + err.message)}`); }
+      await postTimedRoleButton(ch, rule, (label || '').trim(), (message || '').trim());
+      back('✅ Button posted to #' + ch.name);
+    } catch (err) { back('❌ Error: ' + err.message); }
   });
   app.post('/temproles/timed/delete', async (req, res) => {
     const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
-    const idx = parseInt(req.body.index);
-    if (tempRolesCache[guildId]?.timedRoles) tempRolesCache[guildId].timedRoles.splice(idx, 1);
-    await saveTR(tempRolesCache);
-    res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent('✅ Timed role removed.')}`);
+    const rules = getTimedRules(guildId);
+    const next = rules.filter(r => r.id !== String(req.body.ruleId));
+    if (tempRolesCache[guildId]) tempRolesCache[guildId].timedRoles = next;
+    const ok = await saveTR(tempRolesCache);
+    res.redirect(`/temproles?guild=${guildId}&flash=${encodeURIComponent(ok ? '✅ Role button removed.' : '❌ Save failed — check the bot logs.')}`);
   });
 
   // ── vc passwords ──────────────────────────────────────────────────────
