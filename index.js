@@ -1906,6 +1906,7 @@ const commands = [
       .addChannelOption(opt => opt.setName('channel').setDescription('Voice channel (defaults to the one you are in)').addChannelTypes(ChannelType.GuildVoice).setRequired(false)))
     .addSubcommand(sub => sub.setName('status').setDescription('List locked voice channels (Manage Server)'))
     .addSubcommand(sub => sub.setName('panel').setDescription('Post the Enter Password panel in this channel (Manage Server)')),
+  new SlashCommandBuilder().setName('neko').setDescription('Get a random neko picture'),
   poolModule.command,
   stickyCommand.command,
 ].map(cmd => cmd.toJSON());
@@ -1925,10 +1926,29 @@ async function registerCommands() {
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
   try {
+    if (interaction.commandName === 'neko') {
+      await interaction.deferReply();
+      try {
+        const res = await fetch('https://nekos.best/api/v2/neko');
+        if (!res.ok) throw new Error(`nekos.best returned ${res.status}`);
+        const r = (await res.json()).results?.[0];
+        if (!r) throw new Error('no results');
+        const embed = new EmbedBuilder().setColor(0x8a2be2)
+          .setTitle("Here's a picture of a neko")
+          .setDescription(`**Artist:** [${r.artist_name}](${r.artist_href})\n**Source:** ${r.source_url}`)
+          .setImage(r.url)
+          .setFooter({ text: 'Powered by nekos.best' });
+        return interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        console.error('[neko] error:', err.message);
+        return interaction.editReply('The cats escaped. Try again.');
+      }
+    }
+
     if (interaction.commandName === 'help') {
       const embed = new EmbedBuilder().setColor(0x8a2be2).setTitle('⚙️ HIGH-SPEED CONNECTION BOT — Commands')
         .addFields(
-          { name: '📋 General',              value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo` `/purge`', inline: false },
+          { name: '📋 General',              value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo` `/purge` `/neko`', inline: false },
           { name: '# Channel Index',         value: '`/channel-index` `/export-channels`', inline: false },
           { name: '📷 Camera Policy',        value: '`/camera-setup` (guided walkthrough) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`', inline: false },
           { name: '💨 High-Speed Connection',value: '`/speed-match start/stop/status/shuffle-now/end-session`\n`/speed-match set-connection-mode` `/speed-match set-holding-channel` and more', inline: false },
@@ -3596,7 +3616,118 @@ ${DASH_CSS}
       </div>`;
     const radioStyle = 'display:flex;align-items:center;gap:.6rem;font-size:.88rem;cursor:pointer;padding:.15rem 0;';
 
+    const trAssets = `
+      <style>.tag{display:inline-block;padding:.1rem .55rem;margin:.1rem .25rem .1rem 0;border-radius:999px;background:var(--surface2);border:1px solid var(--border);font-size:.78rem;}</style>
+      <script>
+        function trFilter(inp,id){var v=inp.value.toLowerCase();document.querySelectorAll('#'+id+' label').forEach(function(l){l.style.display=l.textContent.toLowerCase().indexOf(v)>-1?'':'none';});}
+        function trUi(){
+          var m=document.querySelector('input[name=mode]:checked');var swap=!!m&&m.value==='swap';
+          var d=document.querySelector('input[name=durationType]:checked');var perm=!!d&&d.value==='permanent';
+          var a=document.getElementById('tr-remove-row');if(a)a.style.display=swap?'':'none';
+          var b=document.getElementById('tr-dur-row');if(b)b.style.display=perm?'none':'';
+          var c=document.getElementById('tr-restore-row');if(c)c.style.display=(swap&&!perm)?'':'none';
+        }
+        document.addEventListener('DOMContentLoaded',trUi);
+      </script>`;
+
+    const listBox = 'max-height:170px;overflow-y:auto;border:1px solid var(--border);border-radius:4px;background:var(--surface2);';
+    const labelRow = 'display:flex;align-items:center;gap:.6rem;padding:.35rem .75rem;font-size:.84rem;cursor:pointer;';
+
+    const vcFormHtml = `
+      <form method="POST" action="/temproles/vc/save?guild=${guildId}">
+        <div class="card"><div class="card-title">VC Presence Role</div>
+          <p style="font-size:.78rem;color:var(--muted);margin-bottom:.75rem;">Members get this role while they are in a voice channel and lose it when they leave. Joins can be announced too.</p>
+          <div class="form-row"><label>Role given while in voice</label>
+            <select name="vcRoleId"><option value="">— none (feature off) —</option>${roleOpts(cfg.vcRoleId)}</select>
+          </div>
+          <div class="form-row"><label>Only these voice channels (leave all unchecked to cover every voice channel)</label>
+            <input type="text" placeholder="Search voice channels..." oninput="trFilter(this,'tr-vc-list')" style="margin-bottom:.35rem;">
+            <div id="tr-vc-list" style="${listBox}">
+              ${voiceChannels.map(c => `<label style="${labelRow}"><input type="checkbox" name="monitoredChannelIds" value="${c.id}" ${monitoredIds.includes(c.id) ? 'checked' : ''}> 🔊 ${trEsc(c.name)}</label>`).join('') || '<div style="padding:.6rem .75rem;color:var(--muted);font-size:.82rem;">No voice channels found.</div>'}
+            </div>
+          </div>
+          <div class="form-row"><label>Announce in this channel when a voice channel becomes active</label>
+            <select name="announceChannelId"><option value="">— none —</option>${chanOpts(cfg.announceChannelId)}</select>
+          </div>
+          <div class="form-row"><label>Post every join in this VC text channel</label>
+            <select name="vcTextChannelId"><option value="">— none —</option>${chanOpts(cfg.vcTextChannelId)}</select>
+          </div>
+          <div class="form-row"><label>Roles to tag in the announcement</label>
+            ${roleChecklist('tr-tag-list', 'tagRoleIds', tagRoleIds)}
+          </div>
+          <div class="form-row"><label>Custom message (optional)</label>
+            <textarea name="announceMsg" placeholder="{user} joined {channel}! {roles}">${trEsc(cfg.announceMsg || '')}</textarea>
+            <span style="font-size:.75rem;color:var(--muted);">Placeholders: {user} {channel} {mention} {roles}</span>
+          </div>
+          <button type="submit" class="btn btn-primary">💾 Save VC Role Config</button>
+        </div>
+      </form>`;
+
     const timedFormHtml = `
+      <form method="POST" action="/temproles/timed/save?guild=${guildId}">
+        <input type="hidden" name="ruleId" value="${trEsc(f.id)}">
+        <div class="card"><div class="card-title">${editRule ? 'Edit Role Button' : 'Create Role Button'}</div>
+          <div class="form-row"><label>Name (optional, used as the button text)</label>
+            <input type="text" name="name" value="${trEsc(f.name)}" maxlength="60" placeholder="e.g. Game Night Ping">
+          </div>
+          <div class="form-row"><label>What the button does</label>
+            <label style="${radioStyle}"><input type="radio" name="mode" value="add" ${f.mode !== 'swap' ? 'checked' : ''} onchange="trUi()"> Add role(s)</label>
+            <label style="${radioStyle}"><input type="radio" name="mode" value="swap" ${f.mode === 'swap' ? 'checked' : ''} onchange="trUi()"> Add role(s) and remove other role(s) (swap)</label>
+          </div>
+          <div class="form-row"><label>Roles to ADD</label>
+            ${roleChecklist('tr-add-list', 'addRoleIds', f.addRoleIds)}
+          </div>
+          <div class="form-row" id="tr-remove-row"><label>Roles to REMOVE</label>
+            ${roleChecklist('tr-remove-list', 'removeRoleIds', f.removeRoleIds)}
+          </div>
+          <div class="form-row"><label>How long it lasts</label>
+            <label style="${radioStyle}"><input type="radio" name="durationType" value="timed" ${!f.permanent ? 'checked' : ''} onchange="trUi()"> Temporary</label>
+            <label style="${radioStyle}"><input type="radio" name="durationType" value="permanent" ${f.permanent ? 'checked' : ''} onchange="trUi()"> Permanent</label>
+          </div>
+          <div class="form-row" id="tr-dur-row"><label>Minutes (1–10080)</label>
+            <input type="number" name="durationMinutes" value="${f.durationMinutes}" min="1" max="10080">
+          </div>
+          <div class="toggle" id="tr-restore-row" style="margin-bottom:1rem;">
+            <input type="checkbox" id="restoreOnExpire" name="restoreOnExpire" ${f.restoreOnExpire ? 'checked' : ''}>
+            <label for="restoreOnExpire">Give the removed role(s) back when it expires</label>
+          </div>
+          <button type="submit" class="btn btn-primary">${editRule ? '💾 Save Changes' : '➕ Create Button'}</button>
+          ${editRule ? `<a class="btn btn-ghost" style="text-decoration:none;margin-left:.5rem;" href="/temproles?guild=${guildId}">Cancel</a>` : ''}
+        </div>
+      </form>`;
+
+    const ruleCard = (r, i) => `
+      <div style="border:1px solid var(--border);border-radius:6px;padding:1rem;margin-bottom:1rem;">
+        <div style="font-weight:600;margin-bottom:.5rem;">${i + 1}. ${r.name ? trEsc(r.name) : '<span style="color:var(--muted)">Unnamed button</span>'}</div>
+        <table style="margin-bottom:.75rem;">
+          <tr><td style="width:90px;color:var(--muted);">Adds</td><td>${rolePills(r.addRoleIds)}</td></tr>
+          ${r.mode === 'swap' ? `<tr><td style="color:var(--muted);">Removes</td><td>${rolePills(r.removeRoleIds)}</td></tr>` : ''}
+          <tr><td style="color:var(--muted);">Duration</td><td>${r.permanent ? '♾️ Permanent' : `⏱ ${r.durationMinutes} min${r.restoreOnExpire ? ' · restores removed roles' : ''}`}</td></tr>
+        </table>
+        <form method="POST" action="/temproles/timed/postbutton?guild=${guildId}" style="display:grid;gap:.5rem;margin-bottom:.75rem;">
+          <input type="hidden" name="ruleId" value="${trEsc(r.id)}">
+          <select name="channelId"><option value="">— post button in channel —</option>${chanOpts('')}</select>
+          <input type="text" name="label" placeholder="Button text (optional)" maxlength="80">
+          <textarea name="message" placeholder="Message above the button (optional)" rows="2"></textarea>
+          <div><button type="submit" class="btn btn-primary">📤 Post Button</button></div>
+        </form>
+        <div style="display:flex;gap:.5rem;flex-wrap:wrap;">
+          <a class="btn btn-ghost" style="text-decoration:none;" href="/temproles?guild=${guildId}&edit=${encodeURIComponent(r.id)}">✏️ Edit</a>
+          <form method="POST" action="/temproles/timed/delete?guild=${guildId}" onsubmit="return confirm('Remove this role button? Buttons already posted will stop working.')">
+            <input type="hidden" name="ruleId" value="${trEsc(r.id)}">
+            <button type="submit" class="btn btn-danger">🗑 Remove</button>
+          </form>
+        </div>
+      </div>`;
+    const rulesHtml = rules.length
+      ? `<div class="card"><div class="card-title">Role Buttons (${rules.length})</div>${rules.map(ruleCard).join('')}</div>`
+      : '';
+
+    const body = `${trAssets}
+      <div class="page-title">TEMP ROLES</div>
+      <div class="page-sub">Voice-presence roles and role buttons. ${activeGrants} temporary grant${activeGrants === 1 ? '' : 's'} active right now.</div>
+      ${flash}
+      ${vcFormHtml}
       ${timedFormHtml}
       ${rulesHtml}`;
     res.send(renderLayout({ title: 'Temp Roles', guildId, currentPath: '/temproles', allowedGuildIds, username: req.session.userTag, body }));
