@@ -1907,6 +1907,12 @@ const commands = [
     .addSubcommand(sub => sub.setName('status').setDescription('List locked voice channels (Manage Server)'))
     .addSubcommand(sub => sub.setName('panel').setDescription('Post the Enter Password panel in this channel (Manage Server)')),
   new SlashCommandBuilder().setName('neko').setDescription('Get a random neko picture'),
+  (() => {
+    const c = new SlashCommandBuilder().setName('nekos').setDescription('Random NSFW neko pic (age-restricted channels only)')
+      .addStringOption(opt => opt.setName('tags').setDescription('Optional tags to narrow results, comma separated (e.g. blue hair, maid)').setRequired(false));
+    if (typeof c.setNSFW === 'function') c.setNSFW(true); // Discord-side age restriction, when this discord.js version supports it
+    return c;
+  })(),
   poolModule.command,
   stickyCommand.command,
 ].map(cmd => cmd.toJSON());
@@ -1918,6 +1924,53 @@ async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
   await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
   console.log('[startup] Slash commands registered globally.');
+}
+
+// ===========================================================================
+//  /nekos — nekos.moe NSFW images (age-restricted channels only)
+//  API docs: https://docs.nekos.moe/  (5 requests / 10s, wants a User-Agent)
+// ===========================================================================
+const NEKOS_MOE_UA = 'HighSpeedConnectionBot (github.com/ad0rkableg33k/HIGH-SPEED-CONNECTION)';
+// Anything tagged with these is never shown, and these can't be searched for.
+const NEKOS_BLOCKED_TAG_RE = /\b(loli\w*|shota\w*|child\w*|kids?|underage|minors?|toddlers?|babys?|infants?|pre-?teens?|jailbait|little[ _-]?(girl|boy))\b/i;
+const nekosCooldown = new Map(); // userId -> last use (ms)
+
+function isAgeRestrictedChannel(ch) {
+  if (!ch) return false;
+  if (typeof ch.isThread === 'function' && ch.isThread()) return !!ch.parent?.nsfw;
+  return ch.nsfw === true;
+}
+
+async function nekosMoeFetch(apiPath, options = {}) {
+  const res = await fetch(`https://nekos.moe/api/v1${apiPath}`, {
+    ...options,
+    headers: { 'User-Agent': NEKOS_MOE_UA, ...(options.headers || {}) },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (res.status === 429) { const e = new Error('nekos.moe rate limited us'); e.rateLimited = true; throw e; }
+  if (!res.ok) throw new Error(`nekos.moe returned ${res.status}`);
+  return res.json();
+}
+
+function nekosPickSafe(images) {
+  const ok = (images || []).filter(img => img?.id && !(img.tags || []).some(t => NEKOS_BLOCKED_TAG_RE.test(String(t))));
+  return ok.length ? ok[Math.floor(Math.random() * ok.length)] : null;
+}
+
+async function nekosMoeRandomNsfw(tags) {
+  if (!tags.length) {
+    const data = await nekosMoeFetch('/random/image?nsfw=true&count=10');
+    return nekosPickSafe(data.images);
+  }
+  // Tag search has no "random" mode, so grab a random page of 50 from the first 300 results and pick from it.
+  const search = (skip) => nekosMoeFetch('/images/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nsfw: true, tags, sort: 'newest', skip, limit: 50 }),
+  });
+  let pick = nekosPickSafe((await search(Math.floor(Math.random() * 6) * 50)).images);
+  if (!pick) pick = nekosPickSafe((await search(0)).images); // random page was empty — fall back to the first page
+  return pick;
 }
 
 // ===========================================================================
@@ -1945,10 +1998,42 @@ client.on('interactionCreate', async (interaction) => {
       }
     }
 
+    if (interaction.commandName === 'nekos') {
+      if (!interaction.inGuild() || !isAgeRestrictedChannel(interaction.channel))
+        return interaction.reply({ content: '🔞 This command only works in age-restricted channels.', flags: MessageFlags.Ephemeral });
+      const lastUse = nekosCooldown.get(interaction.user.id) || 0;
+      if (Date.now() - lastUse < 4000)
+        return interaction.reply({ content: '⏳ Slow down a little.', flags: MessageFlags.Ephemeral });
+      nekosCooldown.set(interaction.user.id, Date.now());
+
+      const rawTags = interaction.options.getString('tags') || '';
+      const tags = [...new Set(rawTags.split(',').map(t => t.trim().toLowerCase().slice(0, 50)).filter(Boolean))].slice(0, 5);
+      if (tags.some(t => NEKOS_BLOCKED_TAG_RE.test(t)))
+        return interaction.reply({ content: "❌ That tag isn't allowed.", flags: MessageFlags.Ephemeral });
+
+      await interaction.deferReply();
+      try {
+        const img = await nekosMoeRandomNsfw(tags);
+        if (!img) return interaction.editReply(tags.length ? `😿 Nothing found for **${tags.join(', ')}**. Try fewer or different tags.` : '😿 Nothing came back. Try again.');
+        const embed = new EmbedBuilder().setColor(0x8a2be2)
+          .setTitle('🔞 Random nekos.moe pic')
+          .setURL(`https://nekos.moe/post/${img.id}`)
+          .setImage(`https://nekos.moe/image/${img.id}.jpg`)
+          .setFooter({ text: 'Powered by nekos.moe' });
+        const shownTags = (img.tags || []).slice(0, 12).join(', ');
+        const desc = [img.artist ? `**Artist:** ${img.artist}` : null, shownTags ? `**Tags:** ${shownTags}` : null].filter(Boolean).join('\n');
+        if (desc) embed.setDescription(desc.slice(0, 1000));
+        return interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        console.error('[nekos] error:', err.message);
+        return interaction.editReply(err.rateLimited ? '⏳ nekos.moe is rate limiting us. Try again in a few seconds.' : 'The cats escaped. Try again.');
+      }
+    }
+
     if (interaction.commandName === 'help') {
       const embed = new EmbedBuilder().setColor(0x8a2be2).setTitle('⚙️ HIGH-SPEED CONNECTION BOT — Commands')
         .addFields(
-          { name: '📋 General',              value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo` `/purge` `/neko`', inline: false },
+          { name: '📋 General',              value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo` `/purge` `/neko` `/nekos` (age-restricted channels)', inline: false },
           { name: '# Channel Index',         value: '`/channel-index` `/export-channels`', inline: false },
           { name: '📷 Camera Policy',        value: '`/camera-setup` (guided walkthrough) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`', inline: false },
           { name: '💨 High-Speed Connection',value: '`/speed-match start/stop/status/shuffle-now/end-session`\n`/speed-match set-connection-mode` `/speed-match set-holding-channel` and more', inline: false },
