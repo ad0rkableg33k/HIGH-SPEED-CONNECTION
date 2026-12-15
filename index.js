@@ -1929,7 +1929,7 @@ client.on('interactionCreate', async (interaction) => {
     if (interaction.commandName === 'neko') {
       await interaction.deferReply();
       try {
-        const res = await fetch('https://nekos.moe/api/v1/');
+        const res = await fetch('https://nekos.best/api/v2/neko');
         if (!res.ok) throw new Error(`nekos.best returned ${res.status}`);
         const r = (await res.json()).results?.[0];
         if (!r) throw new Error('no results');
