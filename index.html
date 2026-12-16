@@ -6,7 +6,7 @@
   <title>HIGH-SPEED CONNECTION BOT</title>
   <link rel="icon" type="image/gif" href="images/highspeedpfp.gif">
   <meta property="og:title" content="High-Speed Connection Bot">
-  <meta property="og:description" content="Camera policy enforcement, channel indexing, and SPEED MATCH // Clouds N Chill events for Discord.">
+  <meta property="og:description" content="Camera policy, VC passwords, temp roles, sticky notes, channel indexing, neko pics and more for Discord.">
   <meta property="og:image" content="images/highspeedconnection.png">
   <meta property="og:type" content="website">
   <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -434,7 +434,7 @@
     </h1>
     <p class="hero-desc">
       A <strong>no-nonsense Discord bot</strong> for servers that actually care about member engagement.
-      Camera policy enforcement, channel indexing, and SPEED MATCH // Clouds N Chill events —
+      Camera policy enforcement, VC passwords, temp roles, sticky notes, channel indexing, neko pics and more —
       all configurable per-server, no code edits needed.
     </p>
     <div class="cta-row">
@@ -458,32 +458,47 @@
       <div class="feature-card">
         <span class="feature-icon">📷</span>
         <div class="feature-name">CAMERA ON POLICY</div>
-        <p class="feature-desc">No more awkward VC confrontations with people who won't turn their cam on.  Enable this feature and it will mention the user in violation and give them a grace period to turn their cam on.  If they do not turn it on they will be removed from the VC.  Fully configurable timing, mmonitored channels & exempt roles.</p>
+        <p class="feature-desc">Warns members who join monitored voice channels with their camera off, then removes them if it stays off. Guided setup, configurable timing, monitored channels and exempt roles.</p>
+      </div>
+      <div class="feature-card">
+        <span class="feature-icon">🔐</span>
+        <div class="feature-name">VC PASSWORDS</div>
+        <p class="feature-desc">Lock a regular voice channel with a password. It unlocks automatically when the person who set it leaves.</p>
+      </div>
+      <div class="feature-card">
+        <span class="feature-icon">🎭</span>
+        <div class="feature-name">TEMP ROLES</div>
+        <p class="feature-desc">Auto-assign a role while someone is in VC, announce who is live, and post role buttons that add or swap roles, temporarily or permanently.</p>
+      </div>
+      <div class="feature-card">
+        <span class="feature-icon">📌</span>
+        <div class="feature-name">STICKY NOTES</div>
+        <p class="feature-desc">Keep a message pinned to the bottom of a channel. It re-posts itself as people chat.</p>
       </div>
       <div class="feature-card">
         <span class="feature-icon">📋</span>
         <div class="feature-name">CHANNEL INDEXER</div>
-        <p class="feature-desc">CHANNEL INDEXER : Exports every channel + custom descriptions to JSON and posts a formatted, clickable index embed.</p>
+        <p class="feature-desc">Posts a clickable index of every channel with custom descriptions, and exports the list as JSON.</p>
       </div>
       <div class="feature-card">
-        <span class="feature-icon">💨</span>
-        <div class="feature-name">SPEED MATCH // Clouds N Chill</div>
-        <p class="feature-desc">Automated Speed Match event that pairs members up to hang, talk, and vibe together. Timed rounds, no-repeat pairing logic, staff control panel. 1-on-1, 2v2, or 3v3. Also a stand-alone server that hosts events for multiple servers or you can add the category and channels to your own.</p>
+        <span class="feature-icon">💜</span>
+        <div class="feature-name">COMMUNITY POOL</div>
+        <p class="feature-desc">Friends Helping Friends tracker: log money in and out, set a goal, and show a live total.</p>
+      </div>
+      <div class="feature-card">
+        <span class="feature-icon">🐱</span>
+        <div class="feature-name">NEKO PICS</div>
+        <p class="feature-desc">Random neko images anywhere, plus an age-restricted command with tag search.</p>
       </div>
       <div class="feature-card">
         <span class="feature-icon">🔍</span>
-        <div class="feature-name">COMMANDS & ROLES</div>
-        <p class="feature-desc">Customizable 'Live now in VC' announcemets and Temporary timed user roles USER/SERVER/BOT LOOKUP : Pull up User profiles regardless if they are in the server with userID. Account age, avatar, banner, join date, roles.</p>
+        <div class="feature-name">LOOKUPS & MODERATION</div>
+        <p class="feature-desc">User, role and server info (even for users who left), and message purge with a confirm step.</p>
       </div>
       <div class="feature-card">
-        <span class="feature-icon">🫆</span>
-        <div class="feature-name">PER-SERVER CONFIG</div>
-        <p class="feature-desc">Every setting stored separately per server. One server's configuration never touches another. Slash commands only, no code changes needed.</p>
-      </div>
-    <div class="feature-card">
         <span class="feature-icon">💻</span>
-        <div class="feature-name">DASHBOARD CONFIG</div>
-        <p class="feature-desc">Every setting stored separately per server. One server's configuration never touches another. User friendly features customized right on ther dashboard or within Discord.</p>
+        <div class="feature-name">WEB DASHBOARD</div>
+        <p class="feature-desc">Log in with Discord and configure your server in the browser. Settings are stored separately per server.</p>
       </div>
     </div>
   </section>
@@ -493,20 +508,24 @@
     <h2 class="section-title">Slash command reference</h2>
     <div class="cmd-list">
       <div class="cmd-row">
-        <span class="cmd-name">/channel-index</span>
-        <span class="cmd-desc">Posts a categorized embed with clickable links to every channel. Filter by category with <code>category:Name</code>.</span>
+        <span class="cmd-name">/help</span>
+        <span class="cmd-desc">Every command, plus a link to the dashboard.</span>
       </div>
       <div class="cmd-row">
-        <span class="cmd-name">/export-channels</span>
-        <span class="cmd-desc">Sends you <code>channels.json</code> directly in Discord. Ephemeral — only you see it.</span>
+        <span class="cmd-name">/setup</span>
+        <span class="cmd-desc">Interactive config menu. Requires Manage Server.</span>
       </div>
       <div class="cmd-row">
-        <span class="cmd-name">/userinfo</span>
-        <span class="cmd-desc">Profile info for any user. Works even if they've left the server — pass their raw user ID.</span>
+        <span class="cmd-name">/camera-setup</span>
+        <span class="cmd-desc">Guided, step-by-step camera policy setup.</span>
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/camera-policy</span>
-        <span class="cmd-desc">Toggle camera enforcement on or off. No restart needed. Requires Manage Server.</span>
+        <span class="cmd-desc">Toggle camera enforcement on or off.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/camera-status</span>
+        <span class="cmd-desc">Show the current camera policy settings.</span>
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/camera-monitor</span>
@@ -514,19 +533,67 @@
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/camera-exempt-role</span>
-        <span class="cmd-desc">Manage roles that skip camera enforcement entirely.</span>
+        <span class="cmd-desc">Manage roles that skip camera enforcement.</span>
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/camera-timing</span>
-        <span class="cmd-desc">Set grace and warning period lengths. Default: 2 min silent + 3 min warning.</span>
+        <span class="cmd-desc">Set grace and warning periods. Default: 2 min silent + 3 min warning.</span>
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/camera-announcement</span>
-        <span class="cmd-desc">Attach a policy announcement URL to reminder messages.</span>
+        <span class="cmd-desc">Attach a policy link to reminder messages.</span>
       </div>
       <div class="cmd-row">
-        <span class="cmd-name">/speed-match</span>
-        <span class="cmd-desc">SPEED MATCH // Clouds N Chill event control — configure and run pairing rounds.</span>
+        <span class="cmd-name">/vc-password</span>
+        <span class="cmd-desc"><code>set</code>, <code>clear</code>, <code>status</code>, <code>panel</code>: password-lock voice channels.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/sticky</span>
+        <span class="cmd-desc"><code>set</code>, <code>edit</code>, <code>remove</code>, <code>list</code>. Requires Manage Server.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/pool</span>
+        <span class="cmd-desc"><code>total</code> for everyone. <code>setup</code>, <code>add</code>, <code>spend</code>, <code>undo</code>, <code>goal</code> require Manage Server.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/channel-index</span>
+        <span class="cmd-desc">Posts a categorized embed of clickable channel links. Filter with <code>category:Name</code>.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/export-channels</span>
+        <span class="cmd-desc">Sends you <code>channels.json</code>, visible only to you.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/userinfo</span>
+        <span class="cmd-desc">Profile info for any user, even if they left. Paste their user ID.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/roleinfo</span>
+        <span class="cmd-desc">Details and key permissions for a role.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/serverinfo</span>
+        <span class="cmd-desc">Server stats at a glance.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/botinfo</span>
+        <span class="cmd-desc">Bot uptime and server count.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/purge</span>
+        <span class="cmd-desc">Bulk delete messages with a confirm step. Requires Manage Messages.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/neko</span>
+        <span class="cmd-desc">Random neko picture from nekos.best.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/nekos</span>
+        <span class="cmd-desc">Random NSFW neko from nekos.moe, age-restricted channels only. Optional <code>tags</code>.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/nekohelp</span>
+        <span class="cmd-desc">How to use the neko commands and which tags work.</span>
       </div>
     </div>
   </section>
@@ -549,14 +616,11 @@
       </div>
       <div style="flex:1;min-width:220px;display:flex;flex-direction:column;gap:1.25rem;padding-top:.5rem;">
         <p style="color:var(--muted);font-size:.95rem;line-height:1.7;">
-          <b>HIGH-SPEED CONNECTION</b> runs <strong style="color:var(--text);">SPEED-MATCH</strong> — a weekly Speed Match event where members from multiple servers get paired up for timed one-on-one (or group) conversations.
-        </p>
-        <p style="color:var(--muted);font-size:.95rem;line-height:1.7;">
-          Drop in, meet someone new, vibe for a round, and move on. No pressure, no awkward icebreakers — just good connections at speed.
+          Hang out with the <b>HIGH-SPEED CONNECTION</b> community, try the features, and say hi.
         </p>
         <a href="https://discord.com/oauth2/authorize?client_id=1533481401922355210&permissions=137456045136&integration_type=0&scope=applications.commands+bot"
            class="btn btn-primary" style="align-self:flex-start;">
-          💨 JOIN THE FUN
+          ⚡ ADD TO SERVER
         </a>
       </div>
     </div>
@@ -577,7 +641,7 @@
         <span class="step-num">02</span>
         <div class="step-content">
           <h3>Configure via slash commands</h3>
-          <p>No config files to edit. Set up camera policy and event settings entirely through Discord slash commands.</p>
+          <p>No config files to edit. Run <code>/setup</code> or <code>/camera-setup</code> in Discord, or use the dashboard.</p>
         </div>
       </div>
       <div class="step">
@@ -591,7 +655,7 @@
         <span class="step-num">04</span>
         <div class="step-content">
           <h3>Self-hosting? Grab the source</h3>
-          <p>Node.js + <code>npm install</code> + a <code>.env</code> with your bot token and guild ID. Full instructions in the <a href="https://github.com/ad0rkableg33k/HIGH-SPEED-CONNECTION" style="color:var(--magenta)">README</a>. Running an event? Check the <a href="https://github.com/ad0rkableg33k/HIGH-SPEED-CONNECTION/blob/main/speed-match-setup-guide.md" style="color:var(--magenta)">Speed Match Setup Guide</a>.</p>
+          <p>Node.js + <code>npm install</code> + a <code>.env</code> with your bot token and guild ID. Full instructions in the <a href="https://github.com/ad0rkableg33k/HIGH-SPEED-CONNECTION" style="color:var(--magenta)">README</a>.</p>
         </div>
       </div>
     </div>
@@ -607,7 +671,6 @@
     </div>
     <ul class="footer-links">
       <li><a href="https://ad0rkableg33k.github.io/HIGH-SPEED-CONNECTION/">GitHub</a></li>
-      <li><a href="https://github.com/ad0rkableg33k/HIGH-SPEED-CONNECTION/blob/main/speed-match-setup-guide.md" target="_blank">Setup Guide</a></li>
       <li><a href="tos.html">Terms of Service</a></li>
       <li><a href="privacy.html">Privacy Policy</a></li>
       <li><a href="mailto:dragon.exe@atomicmail.io">Contact</a></li>
