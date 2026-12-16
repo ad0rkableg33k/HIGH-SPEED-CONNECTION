@@ -13,6 +13,7 @@ or the web dashboard. Node.js, discord.js, MongoDB.
 | Camera policy | `/camera-setup` `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement` |
 | VC passwords | `/vc-password set \| clear \| status \| panel` |
 | Temp roles and role buttons | `/setup` or dashboard |
+| Jail | `/jail-setup` `/jail` `/unjail` `/jail-timeout` `/jail-kick` `/jail-ban` `/jail-dashboard` |
 | Sticky notes | `/sticky set \| edit \| remove \| list` |
 | Community pool | `/pool total \| setup \| add \| spend \| undo \| goal` |
 | Channel index | `/channel-index` `/export-channels` |
@@ -38,8 +39,9 @@ Speed Match is hibernating. See `other/speed-match/`.
    | `DASHBOARD_URL` | optional | Link shown in `/help` |
    | `PORT` | optional | Default 3000 |
 
-3. In the Developer Portal, enable **Server Members Intent**.
-4. Give the bot Move Members, Manage Channels, Manage Roles and Manage Messages.
+3. In the Developer Portal, enable **Server Members Intent** and **Message Content Intent**.
+4. Invite it with the permissions it needs:
+   https://discord.com/oauth2/authorize?client_id=1533481401922355210&permissions=2253417155652694&integration_type=0&scope=applications.commands+bot
 5. `npm start`. Slash commands register globally on startup.
 
 ## Deploying
@@ -55,6 +57,20 @@ Push to GitHub, then on the server run `bots update`. Check with `bots status`
 
 Turning the camera on cancels it. Exempt roles are never warned.
 
+## Jail
+
+Run `/jail-setup`, pick the staff role (and a bots role if you have one), press **Build jail**.
+Keep the bot's role **above** every role it should be able to remove.
+
+- `/jail who reason notes`: saves and strips their roles, adds `Jailed`, pings staff in `#jail`.
+  The reason is visible to them. Notes are staff only.
+- Unjail, timeout, kick and ban all end the stay. Unjail and timeout give the roles back.
+- Leaving doesn't work: they're re-jailed on return.
+- A transcript goes to `#jail-logs`. `#jail` is purged below the pinned header once nobody
+  present is still jailed.
+- Permissions are re-checked on every channel change and every 5 minutes.
+- Admins, the owner and bots can't be jailed. Booster and integration roles can't be removed.
+
 ## Neko commands
 
 `/neko` is SFW and works anywhere. `/nekos` only works in age-restricted
@@ -65,7 +81,7 @@ channels and takes up to 5 comma-separated tags. Some tags are blocked.
 | File | What |
 |---|---|
 | `index.js` | Bot and dashboard |
-| `neko.js`, `pool.js`, `sticky-command.js` | Command modules |
+| `jail.js`, `neko.js`, `pool.js`, `sticky-command.js` | Command modules |
 | `index.html`, `tos.html`, `privacy.html`, `images/` | Public site |
 | `other/` | Parked things, not loaded by the bot |
 

@@ -23,7 +23,8 @@ const helpCmd = new SlashCommandBuilder().setName('nekohelp').setDescription('Ho
 // Sent as separate messages because Discord caps each one at 2000 characters.
 const HELP_PARTS = [
 `> # **Nekos.Best/Moe**
-> *commands only work in NSFW channels*
+> */neko works anywhere*
+> */nekos only works in NSFW channels*
 > #♡・ɴꜱꜰᴡ・ᴀɴɪᴍᴇ・ʙᴏᴛ
 
 > ## **:cat: Neko Commands**

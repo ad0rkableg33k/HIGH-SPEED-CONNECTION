@@ -10,6 +10,7 @@ const { MongoClient } = require('mongodb');
 const poolModule = require('./pool');
 const stickyCommand = require('./sticky-command');
 const nekoModule = require('./neko');
+const jailModule = require('./jail');
 
 // ===========================================================================
 //  MONGODB CONNECTION
@@ -1280,12 +1281,21 @@ const commands = [
     .addSubcommand(sub => sub.setName('status').setDescription('List locked voice channels (Manage Server)'))
     .addSubcommand(sub => sub.setName('panel').setDescription('Post the Enter Password panel in this channel (Manage Server)')),
   ...nekoModule.commands,
+  ...jailModule.commands,
   poolModule.command,
   stickyCommand.command,
 ].map(cmd => cmd.toJSON());
 
 poolModule.init(client, () => db);
 nekoModule.init(client);
+jailModule.init(client, () => db, {
+  // Cancel someone's running temp roles when they're jailed.
+  takeTempRoles: async (guildId, userId) => {
+    const mine = tempRoleGrants.filter(g => g.guildId === guildId && g.userId === userId);
+    if (mine.length) { tempRoleGrants = tempRoleGrants.filter(g => !mine.includes(g)); await saveTRGrants(); }
+    return { added: mine.flatMap(g => g.addedRoleIds || []), restore: mine.flatMap(g => g.restoreRoleIds || []) };
+  },
+});
 stickyCommand.init(client, () => stickyCache, saveSticky);
 
 async function registerCommands() {
@@ -1310,6 +1320,7 @@ client.on('interactionCreate', async (interaction) => {
           { name: '📷 Camera Policy',  value: '`/camera-setup` (guided) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`' },
           { name: '🔐 VC Passwords',   value: '`/vc-password set` `clear` `status` `panel`' },
           { name: '📌 Sticky Notes',   value: '`/sticky set` `edit` `remove` `list`' },
+          { name: '⛓️ Jail',           value: '`/jail` `/unjail` `/jail-ban` `/jail-kick` `/jail-timeout` `/jail-dashboard` (staff) · `/jail-setup` (Manage Server)' },
           { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
           { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
           { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge`' },
@@ -1585,6 +1596,7 @@ async function main() {
     loadTRGrants(), // active temporary role grants (survive restarts)
     loadSticky(),   // sticky posts
     loadVcPw(),     // vc passwords (config + active locks)
+    jailModule.load(),
   ]);
   console.log('[startup] All configs loaded from MongoDB');
 
@@ -1611,6 +1623,14 @@ async function main() {
     console.log(`[discord] shard ${shardId} resumed (replayed ${replayedEvents} events)`);
   });
   process.on('unhandledRejection', err => console.error('[process] unhandledRejection:', err));
+
+  // Jail transcripts need message text. Only ask for that intent if it's switched on in the
+  // Developer Portal, because asking without it stops the bot from logging in at all.
+  try {
+    const app = await new REST({ version: '10' }).setToken(TOKEN).get('/applications/@me');
+    if (app.flags & ((1 << 18) | (1 << 19))) client.options.intents.add(GatewayIntentBits.MessageContent);
+    else console.warn('[jail] Message Content Intent is OFF: transcripts will be missing message text.');
+  } catch (err) { console.warn('[startup] could not check intents:', err.message); }
 
   client.login(TOKEN);
   startWebServer();
@@ -2049,7 +2069,7 @@ function startWebServer() {
     const navItems = [
       ['/', 'Overview'], ['/camera', 'Camera Policy'], ['/camera/setup/1', '✨ Camera Setup (guided)'], ['/channel-index', 'Channel Index'],
       ['/sticky', 'Sticky Posts'],
-      ['/temproles', 'Temp Roles'], ['/vc-password', '🔐 VC Passwords'],
+      ['/temproles', 'Temp Roles'], ['/vc-password', '🔐 VC Passwords'], ['/jail', '⛓️ Jail'],
     ];
     const sidebarLinks = navItems.map(([href, label]) =>
       `<a href="${href}${guildId ? '?guild='+guildId : ''}" ${currentPath === href ? 'class="active"' : ''}>${label}</a>`
@@ -2169,8 +2189,8 @@ ${DASH_CSS}
         </table>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:1rem;">
-        ${[['Camera Policy','/camera'],['Channel Index','/channel-index'],['Sticky Posts','/sticky'],['Temp Roles','/temproles'],['VC Passwords','/vc-password']]
-          .map(([label, href]) => `<a href="${href}?guild=${guildId}" style="text-decoration:none;"><div class="card" style="text-align:center;padding:1.25rem;cursor:pointer;" onmouseover="this.style.borderColor='var(--magenta)'" onmouseout="this.style.borderColor=''"><div style="font-size:1.5rem;margin-bottom:.5rem">${{'/camera':'📷','/channel-index':'📋','/sticky':'📌','/temproles':'🎭','/vc-password':'🔐'}[href]}</div><div style="font-size:.8rem;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)">${label}</div></div></a>`)
+        ${[['Camera Policy','/camera'],['Channel Index','/channel-index'],['Sticky Posts','/sticky'],['Temp Roles','/temproles'],['VC Passwords','/vc-password'],['Jail','/jail']]
+          .map(([label, href]) => `<a href="${href}?guild=${guildId}" style="text-decoration:none;"><div class="card" style="text-align:center;padding:1.25rem;cursor:pointer;" onmouseover="this.style.borderColor='var(--magenta)'" onmouseout="this.style.borderColor=''"><div style="font-size:1.5rem;margin-bottom:.5rem">${{'/camera':'📷','/channel-index':'📋','/sticky':'📌','/temproles':'🎭','/vc-password':'🔐','/jail':'⛓️'}[href]}</div><div style="font-size:.8rem;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)">${label}</div></div></a>`)
           .join('')}
       </div>`;
     res.send(renderLayout({ title: 'Overview', guildId, currentPath: '/', allowedGuildIds, username: req.session.userTag, body }));
@@ -3069,6 +3089,8 @@ ${DASH_CSS}
       res.redirect(`/vc-password?guild=${guildId}&flash=${encodeURIComponent('❌ ' + err.message)}`);
     }
   });
+
+  jailModule.routes(app, { renderLayout, resolveGuildId });
 
   // ── tos / privacy ─────────────────────────────────────────────────────
   app.get('/tos', (req, res) => {

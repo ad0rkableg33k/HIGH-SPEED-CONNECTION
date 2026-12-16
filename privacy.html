@@ -197,6 +197,8 @@
       </ul>
 
       <p><strong>Camera Status</strong> — when the Camera Policy is enabled, the Bot receives relevant Discord voice-state information to determine whether a member's camera is enabled. The Bot does not record or store the member's actual camera video.</p>
+
+      <p><strong>Jail Records</strong>: when server staff jail a member, the Bot stores the member's ID and username, their roles, the reason, staff notes, who took action, and when. It also saves a transcript, including attachments, of the jail channel during that stay and posts it to the server's staff-only jail log channel.</p>
     </div>
 
     <div class="doc-section">
@@ -204,7 +206,7 @@
       <p>The Bot does not intentionally collect or store:</p>
       <ul>
         <li>Camera recordings, microphone recordings, or audio recordings</li>
-        <li>Copies of members' message content</li>
+        <li>Copies of members' message content, except jail channel transcripts as described above</li>
         <li>Private messages</li>
         <li>Passwords or Discord account credentials</li>
         <li>Payment card information</li>
