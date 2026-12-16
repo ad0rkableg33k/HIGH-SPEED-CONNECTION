@@ -176,7 +176,7 @@
     <p class="doc-eyebrow">Legal</p>
     <h1 class="doc-title">Privacy Policy</h1>
     <p class="doc-meta">
-      <strong>Effective Date:</strong> August 8, 2026 &nbsp;·&nbsp; <strong>Last Updated:</strong> August 8, 2026
+      <strong>Effective Date:</strong> August 8, 2026 &nbsp;·&nbsp; <strong>Last Updated:</strong> December 15, 2026
     </p>
 
     <p style="color:var(--muted);font-size:0.95rem;margin-bottom:2.5rem;">
@@ -199,6 +199,10 @@
       <p><strong>Camera Status</strong> — when the Camera Policy is enabled, the Bot receives relevant Discord voice-state information to determine whether a member's camera is enabled. The Bot does not record or store the member's actual camera video.</p>
 
       <p><strong>Jail Records</strong>: when server staff jail a member, the Bot stores the member's ID and username, their roles, the reason, staff notes, who took action, and when. It also saves a transcript, including attachments, of the jail channel during that stay and posts it to the server's staff-only jail log channel.</p>
+
+      <p><strong>Name History</strong>: so server staff can see who someone was before, the Bot records changes to a member's username, display name and server nickname, with the date of each change, in each server where it is installed. Only members with moderation permissions can view this, and only through a private message that nobody else can see. It starts from the day the feature was enabled; the Bot cannot see names from before that, and Discord does not provide them.</p>
+
+      <p><strong>Live Profile Details</strong>: when someone uses <code>/userinfo</code>, the Bot reads public Discord profile details at that moment, such as avatar, badges, roles, voice state, and (if enabled) online status and activities. These are shown in the reply and are not stored.</p>
     </div>
 
     <div class="doc-section">
@@ -250,6 +254,7 @@
     <div class="doc-section">
       <h2>7. Data Retention</h2>
       <p>Server configuration data is retained for as long as the Bot is active in a server. Removing the Bot from a server does not automatically delete stored configuration. Requests for deletion may be sent to <a href="mailto:dragon.exe@atomicmail.io">dragon.exe@atomicmail.io</a>.</p>
+      <p>Name history is kept only while the member is in the server and is deleted automatically when they leave. Each member's record holds at most their 40 most recent name changes.</p>
     </div>
 
     <div class="doc-section">
