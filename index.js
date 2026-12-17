@@ -1320,7 +1320,7 @@ client.on('interactionCreate', async (interaction) => {
           { name: '📷 Camera Policy',  value: '`/camera-setup` (guided) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`' },
           { name: '🔐 VC Passwords',   value: '`/vc-password set` `clear` `status` `panel`' },
           { name: '📌 Sticky Notes',   value: '`/sticky set` `edit` `remove` `list`' },
-          { name: '⛓️ Jail',           value: '`/jail` `/unjail` `/jail-ban` `/jail-kick` `/jail-timeout` `/jail-dashboard` (staff) · `/jail-setup` (Manage Server)' },
+          { name: '⛓️ Jail',           value: '`/jail` `/unjail` `/jail-ban` `/jail-kick` `/jail-timeout` `/jail-record` `/jail-dashboard` (staff) · `/jail-setup` (Manage Server)' },
           { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
           { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
           { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge`' },
@@ -1623,14 +1623,6 @@ async function main() {
     console.log(`[discord] shard ${shardId} resumed (replayed ${replayedEvents} events)`);
   });
   process.on('unhandledRejection', err => console.error('[process] unhandledRejection:', err));
-
-  // Jail transcripts need message text. Only ask for that intent if it's switched on in the
-  // Developer Portal, because asking without it stops the bot from logging in at all.
-  try {
-    const app = await new REST({ version: '10' }).setToken(TOKEN).get('/applications/@me');
-    if (app.flags & ((1 << 18) | (1 << 19))) client.options.intents.add(GatewayIntentBits.MessageContent);
-    else console.warn('[jail] Message Content Intent is OFF: transcripts will be missing message text.');
-  } catch (err) { console.warn('[startup] could not check intents:', err.message); }
 
   client.login(TOKEN);
   startWebServer();

@@ -8,8 +8,10 @@ const {
 const COLOR = 0x8a2be2;
 const EPH = MessageFlags.Ephemeral;
 const COLL = 'jail'; // one document per guild
-const HISTORY_MAX = 500;
+const HISTORY_MAX = 5000;
+const APPEAL_COOLDOWN_MS = 24 * 60 * 60 * 1000;
 const SWEEP_MS = 5 * 60 * 1000;
+const TIMER_MS = 30 * 1000;
 
 const bits = (...names) => names.map(n => P[n]).filter(Boolean);
 const PRISONER = bits('ViewChannel', 'ReadMessageHistory', 'SendMessages');
@@ -65,30 +67,52 @@ function duration(ms) {
   const d = Math.floor(m / 1440), h = Math.floor((m % 1440) / 60);
   return [d && `${d}d`, h && `${h}h`, `${m % 60}m`].filter(Boolean).join(' ');
 }
+// "30m", "2h", "3d", "1d12h" -> milliseconds. null = not understood.
+function parseTime(text) {
+  const t = String(text || '').toLowerCase().replace(/\s+/g, '');
+  if (!/^(\d+[mhdw])+$/.test(t)) return null;
+  const unit = { m: 60000, h: 3600000, d: 86400000, w: 604800000 };
+  const ms = [...t.matchAll(/(\d+)([mhdw])/g)].reduce((sum, [, n, u]) => sum + n * unit[u], 0);
+  return ms > 0 && ms <= 365 * 86400000 ? ms : null;
+}
+const priors = (gid, userId) => store(gid).history.filter(h => h.userId === userId);
+function priorText(gid, userId, limit = 3) {
+  const past = priors(gid, userId);
+  if (!past.length) return '';
+  return `⚠️ **Repeat offender:** jailed ${past.length} time${past.length > 1 ? 's' : ''} before\n` +
+    past.slice(-limit).reverse().map(h => `-# ${ts(h.jailedAt, 'd')} · ${h.reason} · ${h.outcome}`).join('\n');
+}
 const channelLink = (gid, cid) => `https://discord.com/channels/${gid}/${cid}`;
 const isStaff = (member, cfg) => !!member && (member.permissions.has(P.Administrator) || !!cfg?.staffRoleIds.some(r => member.roles.cache.has(r)));
 
-async function logLine(guild, text, files) {
-  const ch = guild.channels.cache.get(store(guild.id).config?.logChannelId);
+async function staffLog(guild, text) {
+  const ch = guild.channels.cache.get(store(guild.id).config?.staffChannelId);
   if (!ch) return false;
   try {
-    await ch.send({ embeds: [new EmbedBuilder().setColor(COLOR).setDescription(text.slice(0, 4000)).setTimestamp()], files, allowedMentions: { parse: [] } });
+    await ch.send({ embeds: [new EmbedBuilder().setColor(COLOR).setDescription(text.slice(0, 4000)).setTimestamp()], allowedMentions: { parse: [] } });
     return true;
-  } catch (err) { console.error('[jail] log failed:', err.message); return false; }
+  } catch (err) { console.error('[jail] staff post failed:', err.message); return false; }
 }
 
 // ── permissions ─────────────────────────────────────────────────────────
 const sum = list => list.reduce((a, b) => a | b, 0n);
-function jailOverwrites(guild, cfg, isLog) {
+function jailOverwrites(guild, cfg, staffOnly) {
   const list = [
     { id: guild.id, type: OverwriteType.Role, allow: [], deny: bits('ViewChannel') },
-    { id: cfg.jailedRoleId, type: OverwriteType.Role, allow: isLog ? [] : PRISONER, deny: isLog ? bits('ViewChannel') : PRISONER_DENY },
+    { id: cfg.jailedRoleId, type: OverwriteType.Role, allow: staffOnly ? [] : PRISONER, deny: staffOnly ? bits('ViewChannel') : PRISONER_DENY },
     { id: client.user.id, type: OverwriteType.Member, allow: BOT_SELF, deny: [] },
   ];
-  for (const id of new Set([...cfg.staffRoleIds, ...(isLog ? [] : cfg.botRoleIds)])) {
+  for (const id of new Set([...cfg.staffRoleIds, ...(staffOnly ? [] : cfg.botRoleIds)])) {
     if (guild.roles.cache.has(id)) list.push({ id, type: OverwriteType.Role, allow: STAFF, deny: [] });
   }
   return list;
+}
+// An appeal ticket: the appellant, staff and me.
+function ticketOverwrites(guild, cfg, userId) {
+  return [
+    ...jailOverwrites(guild, cfg, true),
+    { id: userId, type: OverwriteType.Member, allow: PRISONER, deny: PRISONER_DENY },
+  ];
 }
 function matches(channel, wanted) {
   const have = channel.permissionOverwrites.cache;
@@ -102,10 +126,11 @@ async function enforceChannel(channel) {
   const cfg = store(channel.guild.id).config;
   if (!cfg || channel.isThread?.() || !channel.permissionOverwrites) return false;
   const guild = channel.guild;
-  const jailArea = [cfg.categoryId, cfg.channelId, cfg.logChannelId].includes(channel.id);
+  const jailArea = [cfg.categoryId, cfg.channelId, cfg.staffChannelId].includes(channel.id);
+  const appellant = Object.values(store(guild.id).active).find(r => r.appeal?.channelId === channel.id);
   try {
-    if (jailArea) {
-      const wanted = jailOverwrites(guild, cfg, channel.id === cfg.logChannelId);
+    if (jailArea || appellant) {
+      const wanted = appellant ? ticketOverwrites(guild, cfg, appellant.userId) : jailOverwrites(guild, cfg, channel.id === cfg.staffChannelId);
       if (matches(channel, wanted)) return false;
       await channel.permissionOverwrites.set(wanted, 'Jail: restoring locked permissions');
       return true;
@@ -132,19 +157,25 @@ async function ensure(guild) {
   const make = async (key, name, type, parent) => {
     let ch = guild.channels.cache.get(cfg[key]);
     if (!ch) {
-      ch = await guild.channels.create({ name, type, parent, permissionOverwrites: jailOverwrites(guild, cfg, key === 'logChannelId'), reason: 'Jail setup' });
+      ch = await guild.channels.create({ name, type, parent, permissionOverwrites: jailOverwrites(guild, cfg, key === 'staffChannelId'), reason: 'Jail setup' });
       cfg[key] = ch.id;
     }
     return ch;
   };
+  // Earlier version had #jail-logs: turn it into the staff channel.
+  if (cfg.logChannelId) {
+    const old = guild.channels.cache.get(cfg.logChannelId);
+    if (old && !cfg.staffChannelId) { cfg.staffChannelId = old.id; await old.setName('jail-staff').catch(() => {}); }
+    delete cfg.logChannelId;
+  }
   await make('categoryId', 'jail', ChannelType.GuildCategory);
   const jail = await make('channelId', 'jail', ChannelType.GuildText, cfg.categoryId);
-  await make('logChannelId', 'jail-logs', ChannelType.GuildText, cfg.categoryId);
+  await make('staffChannelId', 'jail-staff', ChannelType.GuildText, cfg.categoryId);
 
   let header = cfg.headerMessageId ? await jail.messages.fetch(cfg.headerMessageId).catch(() => null) : null;
   if (!header) {
     header = await jail.send({ embeds: [new EmbedBuilder().setColor(COLOR).setTitle(`${guild.name} Jail`.slice(0, 256))
-      .setDescription('You are here because staff jailed you. Talk it out below. A transcript is saved.')] });
+      .setDescription('You are here because staff jailed you. Talk it out below, or press **Appeal** to ask for release.')] });
     cfg.headerMessageId = header.id;
     cfg.stickyMessageId = null;
     await header.pin().catch(err => console.error('[jail] pin failed:', err.message));
@@ -166,9 +197,11 @@ function actionRow(userId) {
   return new ActionRowBuilder().addComponents(Object.entries(ACTIONS).map(([k, a]) =>
     new ButtonBuilder().setCustomId(`jail:act:${k}${userId ? `:${userId}` : ''}`).setLabel(a.label).setStyle(a.style)));
 }
+const appealRow = () => new ActionRowBuilder().addComponents(
+  new ButtonBuilder().setCustomId('jail:appeal').setLabel('📜 Appeal').setStyle(ButtonStyle.Primary));
 function rosterEmbed(guild) {
   const recs = Object.values(store(guild.id).active);
-  const lines = recs.map(r => `<@${r.userId}> · ${duration(Date.now() - r.jailedAt)} (since ${ts(r.jailedAt, 'f')})${r.away ? ' · *left the server*' : ''}\nBy <@${r.byId}> · ${r.reason}${r.notes ? `\n-# Notes: ${r.notes}` : ''}`);
+  const lines = recs.map(r => `<@${r.userId}> · ${duration(Date.now() - r.jailedAt)} (since ${ts(r.jailedAt, 'f')})${r.releaseAt ? ` · out ${ts(r.releaseAt)}` : ''}${r.appeal?.channelId ? ` · appeal <#${r.appeal.channelId}>` : ''}${r.away ? ' · *left the server*' : ''}\nBy <@${r.byId}> · ${r.reason}${r.notes ? `\n-# Notes: ${r.notes}` : ''}`);
   return new EmbedBuilder().setColor(COLOR).setTitle(`⛓️ Currently jailed (${recs.length})`)
     .setDescription((lines.join('\n\n') || 'Nobody. Suspicious.').slice(0, 4000));
 }
@@ -176,15 +209,15 @@ function rosterEmbed(guild) {
 function stickyEmbed(guild) {
   const recs = Object.values(store(guild.id).active);
   return new EmbedBuilder().setColor(COLOR).setTitle(`⛓️ Currently jailed (${recs.length})`)
-    .setDescription((recs.map(r => `<@${r.userId}> · since ${ts(r.jailedAt)} · ${r.reason}`).join('\n') || 'Nobody. Suspicious.').slice(0, 4000))
-    .setFooter({ text: 'Buttons are staff only' });
+    .setDescription((recs.map(r => `<@${r.userId}> · since ${ts(r.jailedAt)}${r.releaseAt ? ` · out ${ts(r.releaseAt)}` : ''} · ${r.reason}`).join('\n') || 'Nobody. Suspicious.').slice(0, 4000))
+    .setFooter({ text: 'Appeal is for the jailed. Everything else is staff only.' });
 }
 async function refreshSticky(guild) {
   const s = store(guild.id), cfg = s.config;
   const ch = guild.channels.cache.get(cfg?.channelId); if (!ch) return;
   try {
     if (cfg.stickyMessageId) await ch.messages.delete(cfg.stickyMessageId).catch(() => {});
-    const m = await ch.send({ embeds: [stickyEmbed(guild)], components: Object.keys(s.active).length ? [actionRow()] : [], allowedMentions: { parse: [] } });
+    const m = await ch.send({ embeds: [stickyEmbed(guild)], components: Object.keys(s.active).length ? [actionRow(), appealRow()] : [], allowedMentions: { parse: [] } });
     cfg.stickyMessageId = m.id;
     await save(guild.id);
   } catch (err) { console.error('[jail] sticky failed:', err.message); }
@@ -195,7 +228,7 @@ function bumpSticky(guild) {
   stickyTimers.set(guild.id, setTimeout(() => queue(guild.id, () => refreshSticky(guild)), 4000));
 }
 
-// ── transcript + purge ──────────────────────────────────────────────────
+// ── purge ───────────────────────────────────────────────────────────────
 async function fetchAfter(channel, afterId) {
   const out = []; let after = afterId;
   for (;;) {
@@ -208,32 +241,10 @@ async function fetchAfter(channel, afterId) {
   }
   return out;
 }
-async function postTranscript(guild, rec, outcome) {
-  const cfg = store(guild.id).config;
-  const ch = guild.channels.cache.get(cfg.channelId);
-  if (!ch) return false;
-  try {
-    const msgs = (await fetchAfter(ch, cfg.headerMessageId)).filter(m => m.createdTimestamp >= rec.transcriptFrom && m.id !== cfg.stickyMessageId);
-    const lines = msgs.map(m => {
-      const extra = [...m.attachments.values()].map(a => `[file: ${a.name}]`).concat((m.embeds || []).map(e => `[embed: ${e.title || e.description || ''}]`));
-      return `[${new Date(m.createdTimestamp).toISOString()}] ${m.author.tag} (${m.author.id}): ${[m.content, ...extra].filter(Boolean).join(' ')}`;
-    });
-    const head = `Jail transcript: ${rec.tag} (${rec.userId})\nReason: ${rec.reason}\nJailed: ${new Date(rec.jailedAt).toISOString()}\nOutcome: ${outcome}\n\n`;
-    const files = [{ attachment: Buffer.from(head + (lines.join('\n') || '(no messages)'), 'utf8'), name: `jail-${rec.userId}-${Date.now()}.txt` }];
-    // Re-upload attachments: the originals die when the channel is purged.
-    const uploads = msgs.flatMap(m => [...m.attachments.values()]).filter(a => a.size <= 8 * 1024 * 1024).slice(0, 9);
-    const summary = `🧾 **Transcript** for <@${rec.userId}> (${outcome}) · ${msgs.length} message(s) · ${duration(Date.now() - rec.jailedAt)}`;
-    if (await logLine(guild, summary, files)) {
-      if (uploads.length) await logLine(guild, `📎 Attachments for <@${rec.userId}>`, uploads.map(a => ({ attachment: a.url, name: a.name })));
-      return true;
-    }
-  } catch (err) { console.error('[jail] transcript failed:', err.message); }
-  return false;
-}
 // Clear everything after the pinned header, but only once nobody present is still using the room.
 async function purgeIfEmpty(guild) {
   const s = store(guild.id), cfg = s.config;
-  if (Object.values(s.active).some(r => !r.away || r.unsaved)) return false;
+  if (Object.values(s.active).some(r => !r.away)) return false;
   const ch = guild.channels.cache.get(cfg.channelId); if (!ch) return false;
   try {
     const msgs = await fetchAfter(ch, cfg.headerMessageId);
@@ -258,7 +269,7 @@ async function applyJail(member, rec) {
   if (member.voice?.channelId) await member.voice.disconnect('Jail').catch(() => {});
 }
 
-async function jail(guild, moderator, userId, reason, notes) {
+async function jail(guild, moderator, userId, reason, notes, time) {
   return queue(guild.id, async () => {
     const s = store(guild.id), cfg = s.config;
     if (!cfg) return '❌ Run `/jail-setup` first.';
@@ -271,12 +282,14 @@ async function jail(guild, moderator, userId, reason, notes) {
     if (member.id === guild.ownerId || member.permissions.has(P.Administrator)) return '❌ Admins and the owner can\'t be jailed. Permissions don\'t apply to them.';
     if (moderator.id !== guild.ownerId && moderator.roles.highest.comparePositionTo(member.roles.highest) <= 0) return '❌ Their top role is equal to or above yours.';
     if (!member.manageable) return '❌ Their role is above mine. Move my role higher.';
+    const sentence = time ? parseTime(time) : 0;
+    if (sentence === null) return '❌ I don\'t understand that time. Try `30m`, `2h`, `3d` or `1d12h` (max 1 year).';
     await ensure(guild);
 
     // Temp roles that are mid-countdown shouldn't be restored forever.
     const temp = (await hooks.takeTempRoles?.(guild.id, userId)) || { added: [], restore: [] };
     const rec = { userId, tag: member.user.tag, reason: reason.slice(0, 300), notes: (notes || '').slice(0, 300), byId: moderator.id, byTag: moderator.user.tag,
-      jailedAt: Date.now(), transcriptFrom: Date.now(), away: false,
+      jailedAt: Date.now(), releaseAt: sentence ? Date.now() + sentence : null, away: false,
       roleIds: temp.restore };
     s.active[userId] = rec;
     try {
@@ -289,12 +302,13 @@ async function jail(guild, moderator, userId, reason, notes) {
     }
     const ch = guild.channels.cache.get(cfg.channelId);
     const staff = cfg.staffRoleIds.map(id => `<@&${id}>`).join(' ');
-    await ch?.send({ content: `${staff} <@${userId}> has been <@&${cfg.jailedRoleId}> for ${rec.reason}`,
+    await ch?.send({ content: `${staff} <@${userId}> has been <@&${cfg.jailedRoleId}> for ${rec.reason}${rec.releaseAt ? ` · out ${ts(rec.releaseAt)}` : ''}`,
       allowedMentions: { roles: cfg.staffRoleIds, users: [userId] } }).catch(() => {});
     const stuck = stuckRoles(member).map(r => `<@&${r.id}>`).join(' ');
-    await logLine(guild, `⛓️ <@${userId}> jailed by <@${moderator.id}>\n**Reason:** ${rec.reason}${rec.notes ? `\n**Notes:** ${rec.notes}` : ''}${stuck ? `\n⚠️ Couldn't remove: ${stuck}. Check these don't open other channels.` : ''}`);
+    const record = priorText(guild.id, userId);
+    await staffLog(guild, `⛓️ <@${userId}> jailed by <@${moderator.id}>\n**Sentence:** ${rec.releaseAt ? `${duration(sentence)}, out ${ts(rec.releaseAt, 'f')}` : 'until released'}\n**Reason:** ${rec.reason}${rec.notes ? `\n**Notes:** ${rec.notes}` : ''}${stuck ? `\n⚠️ Couldn't remove: ${stuck}. Check these don't open other channels.` : ''}${record ? `\n\n${record}` : ''}`);
     await refreshSticky(guild);
-    return `⛓️ <@${userId}> is in jail.${stuck ? ` I couldn't remove ${stuck}.` : ''}`;
+    return `⛓️ <@${userId}> is in jail${rec.releaseAt ? `, out ${ts(rec.releaseAt)}` : ''}.${stuck ? ` I couldn't remove ${stuck}.` : ''}${record ? `\n\n${record}` : ''}`;
   });
 }
 
@@ -306,11 +320,11 @@ function dmText(guild, rec, action, extra) {
 }
 
 // action: unjail | timeout | kick | ban. All four end the jail stay.
-async function release(guild, moderator, userId, action, { reason = '', message = '', dm = true, minutes = 60 } = {}) {
+async function release(guild, moderator, userId, action, { reason = '', message = '', dm = true, minutes = 60, system = false, label = '' } = {}) {
   return queue(guild.id, async () => {
     const s = store(guild.id), cfg = s.config, rec = s.active[userId], act = ACTIONS[action];
     if (!cfg || !rec) return '❌ That person isn\'t jailed.';
-    if (!isStaff(moderator, cfg)) return '❌ Staff only.';
+    if (!system && !isStaff(moderator, cfg)) return '❌ Staff only.';
     if (act.perm && !moderator.permissions.has(act.perm)) return `❌ You need the Discord permission to ${action} people.`;
     const member = await guild.members.fetch(userId).catch(() => null);
     if (!member && action !== 'ban') return '❌ They left the server. Their saved roles stay put until they come back. You can still ban.';
@@ -347,15 +361,74 @@ async function release(guild, moderator, userId, action, { reason = '', message 
     if (action === 'unjail' || action === 'timeout') await sendDm();
 
     const lost = rec.roleIds.filter(id => { const r = guild.roles.cache.get(id); return !r || !r.editable; }).length;
-    const outcome = action === 'timeout' ? `timed out ${minutes}m` : act.past;
+    const outcome = label || (action === 'timeout' ? `timed out ${minutes}m` : act.past);
+    closeTicket(guild, rec);
     s.history.push({ ...rec, endedAt: Date.now(), outcome, endedById: moderator.id, endedByTag: moderator.user.tag, endReason: reason.slice(0, 300) });
     await save(guild.id);
-    await logLine(guild, `🔓 <@${userId}> **${outcome}** by <@${moderator.id}> after ${duration(Date.now() - rec.jailedAt)}${reason ? `\n**Reason:** ${reason}` : ''}${dmNote}${lost && (action === 'unjail' || action === 'timeout') ? `\n⚠️ ${lost} saved role(s) couldn't be restored.` : ''}`);
-    let note = '';
-    if (await postTranscript(guild, rec, outcome)) await purgeIfEmpty(guild);
-    else note = ' Transcript failed, so I did not purge the channel.';
+    await staffLog(guild, `🔓 <@${userId}> **${outcome}** ${system ? 'automatically' : `by <@${moderator.id}>`} after ${duration(Date.now() - rec.jailedAt)}${reason ? `\n**Reason:** ${reason}` : ''}${dmNote}${lost && (action === 'unjail' || action === 'timeout') ? `\n⚠️ ${lost} saved role(s) couldn't be restored.` : ''}`);
+    await purgeIfEmpty(guild);
     await refreshSticky(guild);
-    return `✅ <@${userId}> ${outcome}${dmNote}.${note}`;
+    return `✅ <@${userId}> ${outcome}${dmNote}.`;
+  });
+}
+
+// ── appeals ─────────────────────────────────────────────────────────────
+// Short delay so replies sent from inside the ticket still land.
+function closeTicket(guild, rec) {
+  const id = rec.appeal?.channelId; if (!id) return;
+  rec.appeal.channelId = null;
+  setTimeout(() => guild.channels.cache.get(id)?.delete('Jail appeal closed').catch(() => {}), 10000);
+}
+function appealBlock(guild, rec) {
+  if (!rec) return '❌ Only jailed members can appeal.';
+  if (rec.appeal?.channelId && guild.channels.cache.has(rec.appeal.channelId)) return `📜 Your appeal is already open: <#${rec.appeal.channelId}>`;
+  const wait = (rec.appeal?.deniedAt || 0) + APPEAL_COOLDOWN_MS;
+  return wait > Date.now() ? `⏳ Your last appeal was denied. You can try again ${ts(wait)}.` : null;
+}
+function appealModal() {
+  const row = (id, label, required) => new ActionRowBuilder().addComponents(
+    new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(TextInputStyle.Paragraph).setRequired(required).setMaxLength(1000));
+  return new ModalBuilder().setCustomId('jail:appealform').setTitle('Jail Appeal')
+    .addComponents(row('happened', 'What happened, from your side?', true), row('release', 'Why should you be released?', true), row('other', 'Anything else? (optional)', false));
+}
+async function openAppeal(guild, userId, answers) {
+  return queue(guild.id, async () => {
+    const s = store(guild.id), cfg = s.config, rec = s.active[userId];
+    const blocked = appealBlock(guild, rec); if (blocked) return blocked;
+    let ch;
+    try {
+      ch = await guild.channels.create({ name: `appeal-${rec.tag}`.slice(0, 90), type: ChannelType.GuildText, parent: cfg.categoryId,
+        permissionOverwrites: ticketOverwrites(guild, cfg, userId), reason: 'Jail appeal' });
+    } catch (err) { return `❌ Couldn't open the ticket: ${err.message}`; }
+    rec.appeal = { channelId: ch.id, openedAt: Date.now(), count: (rec.appeal?.count || 0) + 1, ...answers };
+    await save(guild.id);
+    const embed = new EmbedBuilder().setColor(COLOR).setTitle(`📜 Appeal from ${rec.tag}`)
+      .setDescription(`Jailed for: ${rec.reason}`)
+      .addFields({ name: 'Their side', value: answers.happened }, { name: 'Why release them', value: answers.release }, { name: 'Anything else', value: answers.other || 'nothing' });
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`jail:appealyes:${userId}`).setLabel('Accept and release').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`jail:appealno:${userId}`).setLabel('Deny').setStyle(ButtonStyle.Danger));
+    await ch.send({ content: `${cfg.staffRoleIds.map(id => `<@&${id}>`).join(' ')} <@${userId}>`, embeds: [embed], components: [row],
+      allowedMentions: { roles: cfg.staffRoleIds, users: [userId] } });
+    await staffLog(guild, `📜 <@${userId}> opened an appeal: <#${ch.id}>`);
+    await refreshSticky(guild);
+    return `📜 Appeal filed. Your ticket: <#${ch.id}>`;
+  });
+}
+async function denyAppeal(guild, moderator, userId, reason) {
+  return queue(guild.id, async () => {
+    const s = store(guild.id), rec = s.active[userId];
+    if (!isStaff(moderator, s.config)) return '❌ Staff only.';
+    if (!rec?.appeal?.channelId) return '❌ No open appeal.';
+    closeTicket(guild, rec);
+    rec.appeal.deniedAt = Date.now();
+    await save(guild.id);
+    let dm = 'DM sent';
+    try { await (await client.users.fetch(userId)).send({ content: `Your jail appeal in **${guild.name}** was denied.\nReason: ${reason}`.slice(0, 2000), allowedMentions: { parse: [] } }); }
+    catch { dm = 'DM failed (closed DMs)'; }
+    await staffLog(guild, `📜 Appeal from <@${userId}> **denied** by <@${moderator.id}>\n**Reason:** ${reason}\n-# Their case: ${rec.appeal.release}`);
+    await refreshSticky(guild);
+    return `✅ Appeal denied · ${dm}.`;
   });
 }
 
@@ -368,7 +441,7 @@ function setupPanel(draft, status = '') {
   if (draft.botRoleIds.length) botr.setDefaultRoles(...draft.botRoleIds);
   return {
     embeds: [new EmbedBuilder().setColor(COLOR).setTitle('⛓️ Jail Setup')
-      .setDescription(`**1.** Pick your staff role\n**2.** Pick a bots role if you have one\n**3.** Press **Build jail**\n\nI'll make the \`Jailed\` role, a \`jail\` category with \`#jail\` and \`#jail-logs\`, and lock the role out of everything else.\n\n**Staff:** ${list(draft.staffRoleIds)}\n**Bots:** ${list(draft.botRoleIds)}${status ? `\n\n${status}` : ''}`)],
+      .setDescription(`**1.** Pick your staff role\n**2.** Pick a bots role if you have one\n**3.** Press **Build jail**\n\nI'll make the \`Jailed\` role, a \`jail\` category with \`#jail\` and \`#jail-staff\`, and lock the role out of everything else.\n\n**Staff:** ${list(draft.staffRoleIds)}\n**Bots:** ${list(draft.botRoleIds)}${status ? `\n\n${status}` : ''}`)],
     components: [
       new ActionRowBuilder().addComponents(staff), new ActionRowBuilder().addComponents(botr),
       new ActionRowBuilder().addComponents(new ButtonBuilder().setCustomId('jail:setup:build').setLabel('Build jail').setStyle(ButtonStyle.Success).setDisabled(!draft.staffRoleIds.length)),
@@ -387,12 +460,12 @@ function draftFor(i) {
 
 function dashboardMessage(guild) {
   const s = store(guild.id), cfg = s.config;
-  const past = s.history.slice(-8).reverse().map(h => `<@${h.userId}> · ${h.outcome} after ${duration(h.endedAt - h.jailedAt)} · ${h.reason}`).join('\n') || 'Clean record. For now.';
+  const past = s.history.slice(-5).reverse().map(h => `<@${h.userId}> · ${h.outcome} after ${duration(h.endedAt - h.jailedAt)} · ${h.reason}`).join('\n') || 'Clean record. For now.';
   const info = new EmbedBuilder().setColor(COLOR).setTitle('🗂️ Jail Dashboard')
     .addFields(
-      { name: 'Jail', value: `<#${cfg.channelId}> · logs <#${cfg.logChannelId}>` },
+      { name: 'Jail', value: `<#${cfg.channelId}> · staff <#${cfg.staffChannelId}>` },
       { name: 'Staff role', value: cfg.staffRoleIds.map(id => `<@&${id}>`).join(' ') || 'none' },
-      { name: `History (${s.history.length})`, value: past.slice(0, 1024) },
+      { name: `Last 5 of ${s.history.length} (full record: /jail-record)`, value: past.slice(0, 1024) },
     );
   const base = (process.env.DASHBOARD_URL || '').replace(/\/$/, '');
   if (/^https?:/.test(base)) info.setURL(`${base}/jail?guild=${guild.id}`);
@@ -426,12 +499,15 @@ const commands = [
   cmd('jail', 'Jail a member (staff)')
     .addUserOption(o => o.setName('who').setDescription('Who').setRequired(true))
     .addStringOption(o => o.setName('reason').setDescription('Why (they can see this)').setRequired(true).setMaxLength(300))
-    .addStringOption(o => o.setName('notes').setDescription('Private staff notes').setMaxLength(300)),
+    .addStringOption(o => o.setName('notes').setDescription('Private staff notes').setMaxLength(300))
+    .addStringOption(o => o.setName('time').setDescription('Auto-release after: 30m, 2h, 3d, 1d12h (blank = until released)').setMaxLength(20)),
   cmd('unjail', 'Release someone and give their roles back')
     .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
     .addBooleanOption(o => o.setName('dm').setDescription('DM them (default: yes)'))
     .addStringOption(o => o.setName('message').setDescription('Extra message for the DM').setMaxLength(1000)),
   cmd('jail-dashboard', 'Who is jailed, for how long, and history'),
+  cmd('jail-record', "Look up someone's jail history")
+    .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true)),
   withTarget(cmd('jail-ban', 'Ban a jailed member')),
   withTarget(cmd('jail-kick', 'Kick a jailed member')),
   withTarget(cmd('jail-timeout', 'Release a jailed member into a timeout'))
@@ -467,18 +543,33 @@ async function handle(i) {
       await refreshSticky(guild);
       return r;
     });
-    await logLine(guild, `⚙️ Jail set up by <@${me.id}>`);
+    await staffLog(guild, `⚙️ Jail set up by <@${me.id}>`);
     return i.editReply(setupPanel(draft, `✅ Jail is ready: <#${store(guild.id).config.channelId}>${result.failed.length ? `\n⚠️ Couldn't lock: ${result.failed.slice(0, 15).join(', ')}` : ''}`));
   }
 
   if (!cfg) return i.reply(quiet('❌ Run `/jail-setup` first.'));
+
+  // Prisoners use these two, so they come before the staff check.
+  if (kind === 'appeal') {
+    const blocked = appealBlock(guild, store(guild.id).active[me.id]);
+    return blocked ? i.reply(quiet(blocked)) : i.showModal(appealModal());
+  }
+  if (kind === 'appealform') {
+    const get = id => i.fields.getTextInputValue(id).trim();
+    await i.deferReply({ flags: EPH });
+    return i.editReply(quiet(await openAppeal(guild, me.id, { happened: get('happened'), release: get('release'), other: get('other') })));
+  }
   if (!isStaff(me, cfg)) return i.reply(quiet('❌ Staff only.'));
 
   if (isCmd) {
     const name = i.commandName;
     if (name === 'jail-dashboard') return i.reply({ ...dashboardMessage(guild), flags: EPH });
+    if (name === 'jail-record') {
+      const user = i.options.getUser('user'), now = store(guild.id).active[user.id];
+      return i.reply(quiet(`**Record for <@${user.id}>**\n${now ? `⛓️ In jail now: ${now.reason}\n` : ''}${priorText(guild.id, user.id, 15) || 'No past sentences.'}`.slice(0, 2000)));
+    }
     await i.deferReply({ flags: EPH });
-    if (name === 'jail') return i.editReply(quiet(await jail(guild, me, i.options.getUser('who').id, i.options.getString('reason'), i.options.getString('notes'))));
+    if (name === 'jail') return i.editReply(quiet(await jail(guild, me, i.options.getUser('who').id, i.options.getString('reason'), i.options.getString('notes'), i.options.getString('time'))));
     const action = name === 'unjail' ? 'unjail' : name.slice('jail-'.length);
     return i.editReply(quiet(await release(guild, me, i.options.getUser('user').id, action, {
       reason: i.options.getString('reason') || '', message: i.options.getString('message') || '',
@@ -487,6 +578,19 @@ async function handle(i) {
   }
 
   const active = store(guild.id).active;
+  if (kind === 'appealyes') {
+    await i.deferReply({ flags: EPH });
+    if (!active[a]?.appeal?.channelId) return i.editReply(quiet('❌ No open appeal.'));
+    return i.editReply(quiet(await release(guild, me, a, 'unjail', { label: 'released on appeal', message: 'Your appeal was accepted. We hope this doesn\'t happen again.' })));
+  }
+  if (kind === 'appealno') {
+    return i.showModal(new ModalBuilder().setCustomId(`jail:denyform:${a}`).setTitle('Deny appeal').addComponents(new ActionRowBuilder().addComponents(
+      new TextInputBuilder().setCustomId('reason').setLabel('Reason (they will be sent this)').setStyle(TextInputStyle.Paragraph).setRequired(true).setMaxLength(1000))));
+  }
+  if (kind === 'denyform') {
+    await i.deferReply({ flags: EPH });
+    return i.editReply(quiet(await denyAppeal(guild, me, a, i.fields.getTextInputValue('reason').trim())));
+  }
   if (kind === 'act') {
     const ids = Object.keys(active);
     const target = b || (ids.length === 1 ? ids[0] : null);
@@ -523,11 +627,11 @@ function routes(app, { renderLayout, resolveGuildId }) {
     else {
       const staff = cfg.staffRoleIds.map(id => esc('@' + (guild.roles.cache.get(id)?.name || id))).join(', ');
       body += `<div class="card"><div class="card-title">Setup</div>
-        <p><a href="${channelLink(gid, cfg.channelId)}" target="_blank">Open #jail</a> · <a href="${channelLink(gid, cfg.logChannelId)}" target="_blank">Open #jail-logs</a></p>
+        <p><a href="${channelLink(gid, cfg.channelId)}" target="_blank">Open #jail</a> · <a href="${channelLink(gid, cfg.staffChannelId)}" target="_blank">Open #jail-staff</a></p>
         <p>Staff role: ${staff}</p></div>`;
       const cards = Object.values(s.active).map(r => `<div class="card">
         <div class="card-title">${esc(r.tag)}${r.away ? ' (left the server)' : ''}</div>
-        <p>In jail ${duration(Date.now() - r.jailedAt)} · by ${esc(r.byTag)}<br>Reason: ${esc(r.reason)}${r.notes ? `<br>Notes: ${esc(r.notes)}` : ''}</p>
+        <p>In jail ${duration(Date.now() - r.jailedAt)} · by ${esc(r.byTag)}<br>${r.releaseAt ? `Auto-release in ${duration(r.releaseAt - Date.now())}<br>` : ''}${r.appeal?.channelId ? `<a href="${channelLink(gid, r.appeal.channelId)}" target="_blank">📜 Appeal open</a><br>` : ''}${priors(gid, r.userId).length ? `⚠️ Jailed ${priors(gid, r.userId).length} time(s) before<br>` : ''}Reason: ${esc(r.reason)}${r.notes ? `<br>Notes: ${esc(r.notes)}` : ''}</p>
         <form method="POST" action="/jail/action?guild=${gid}" style="margin-top:1rem;">
           <input type="hidden" name="userId" value="${r.userId}">
           <div class="form-row"><label>Reason for kick / ban / timeout (blank = jail reason)</label><input type="text" name="reason" maxlength="300"></div>
@@ -536,9 +640,9 @@ function routes(app, { renderLayout, resolveGuildId }) {
           <div class="toggle" style="margin-bottom:1rem;"><input type="checkbox" name="dm" id="dm-${r.userId}" checked><label for="dm-${r.userId}">DM them</label></div>
           ${Object.entries(ACTIONS).map(([k, a]) => `<button class="btn ${k === 'ban' ? 'btn-danger' : k === 'unjail' ? 'btn-primary' : 'btn-ghost'}" name="action" value="${k}" onclick="return confirm('${a.label} this member?')">${a.label}</button>`).join(' ')}
         </form></div>`).join('');
-      const rows = s.history.slice(-100).reverse().map(h => `<tr><td>${esc(h.tag)}</td><td>${esc(h.reason)}</td><td>${esc(h.byTag)}</td><td>${duration(h.endedAt - h.jailedAt)}</td><td>${esc(h.outcome)} by ${esc(h.endedByTag)}</td><td>${new Date(h.endedAt).toISOString().slice(0, 10)}</td></tr>`).join('');
+      const rows = s.history.slice(-5).reverse().map(h => `<tr><td>${esc(h.tag)}</td><td>${esc(h.reason)}</td><td>${esc(h.byTag)}</td><td>${duration(h.endedAt - h.jailedAt)}</td><td>${esc(h.outcome)} by ${esc(h.endedByTag)}</td><td>${new Date(h.endedAt).toISOString().slice(0, 10)}</td></tr>`).join('');
       body += cards || `<div class="card">Nobody is jailed.</div>`;
-      body += `<div class="card" style="overflow-x:auto;"><div class="card-title">History</div>${rows
+      body += `<div class="card" style="overflow-x:auto;"><div class="card-title">Last 5 · use /jail-record for one person</div>${rows
         ? `<table><tr><th>Who</th><th>Reason</th><th>Jailed by</th><th>Time</th><th>Outcome</th><th>Date</th></tr>${rows}</table>` : 'No past prisoners.'}</div>`;
     }
     res.send(renderLayout({ title: 'Jail', guildId: gid, currentPath: '/jail', allowedGuildIds: req.session.allowedGuildIds || [], username: esc(req.session.userTag), body }));
@@ -564,6 +668,18 @@ function on(event, fn) {
   client.on(event, (...args) => Promise.resolve(fn(...args)).catch(err => console.error(`[jail] ${event}:`, err.message)));
 }
 
+// Timed sentences. Anyone who has left stays on file until they come back.
+async function releaseDue() {
+  for (const [gid, s] of data) {
+    const guild = client.guilds.cache.get(gid);
+    if (!guild || !s.config) continue;
+    for (const rec of Object.values(s.active)) {
+      if (rec.releaseAt && rec.releaseAt <= Date.now() && !rec.away)
+        await release(guild, guild.members.me, rec.userId, 'unjail', { system: true, label: 'sentence served' });
+    }
+  }
+}
+
 function init(c, dbGetter, extraHooks = {}) {
   client = c; getDb = dbGetter; hooks = extraHooks;
 
@@ -579,7 +695,7 @@ function init(c, dbGetter, extraHooks = {}) {
       if (!guild || !s.config) continue;
       await queue(gid, async () => {
         const r = await ensure(guild);
-        if (r.fixed) await logLine(guild, `🔧 Restored jail permissions on ${r.fixed} channel(s).`);
+        if (r.fixed) await staffLog(guild, `🔧 Restored jail permissions on ${r.fixed} channel(s).`);
         // catch anyone who rejoined, or was changed, while the bot was offline
         for (const rec of Object.values(s.active)) {
           const member = await guild.members.fetch(rec.userId).catch(() => null);
@@ -590,12 +706,15 @@ function init(c, dbGetter, extraHooks = {}) {
       }).catch(err => console.error('[jail] sweep:', err.message));
     }
   };
-  client.once('clientReady', () => { setTimeout(sweep, 15000); setInterval(sweep, SWEEP_MS); });
+  client.once('clientReady', () => {
+    setTimeout(sweep, 15000); setInterval(sweep, SWEEP_MS);
+    setInterval(() => releaseDue().catch(err => console.error('[jail] timer:', err.message)), TIMER_MS);
+  });
 
   on('channelCreate', ch => ch.guild && queue(ch.guild.id, () => enforceChannel(ch)));
   on('channelUpdate', (_, ch) => ch.guild && queue(ch.guild.id, async () => {
     const fixed = await enforceChannel(ch);
-    if (fixed === true) await logLine(ch.guild, `🔧 Someone changed jail permissions on <#${ch.id}>. Put them back.`);
+    if (fixed === true) await staffLog(ch.guild, `🔧 Someone changed jail permissions on <#${ch.id}>. Put them back.`);
   }));
 
   on('guildMemberUpdate', (_, member) => queue(member.guild.id, async () => {
@@ -605,7 +724,7 @@ function init(c, dbGetter, extraHooks = {}) {
     const extra = fresh.roles.cache.some(r => r.id !== member.guild.id && r.id !== s.config.jailedRoleId && !r.managed && r.editable);
     if (extra || !fresh.roles.cache.has(s.config.jailedRoleId)) {
       await applyJail(fresh, rec); // roles granted while jailed are saved for release
-      await logLine(member.guild, `🔧 Roles of jailed member <@${member.id}> were changed. Re-jailed; new roles are saved for release.`);
+      await staffLog(member.guild, `🔧 Roles of jailed member <@${member.id}> were changed. Re-jailed; new roles are saved for release.`);
     }
   }));
 
@@ -613,10 +732,10 @@ function init(c, dbGetter, extraHooks = {}) {
     const s = store(member.guild.id), rec = s.active[member.id];
     if (!rec) return; // kick/ban through the jail removes the record first
     rec.away = true; await save(member.guild.id);
-    await logLine(member.guild, `🚪 <@${member.id}> left while jailed. They'll be re-jailed if they come back.`);
-    rec.unsaved = !(await postTranscript(member.guild, rec, 'left the server'));
+    await staffLog(member.guild, `🚪 <@${member.id}> left while jailed. They'll be re-jailed if they come back.`);
+    closeTicket(member.guild, rec);
     await save(member.guild.id);
-    if (!rec.unsaved) await purgeIfEmpty(member.guild);
+    await purgeIfEmpty(member.guild);
     await refreshSticky(member.guild);
   }));
 
@@ -625,9 +744,8 @@ function init(c, dbGetter, extraHooks = {}) {
     if (!rec) return;
     await ensure(member.guild);
     rec.away = false;
-    if (!rec.unsaved) rec.transcriptFrom = Date.now();
     await applyJail(member, rec);
-    await logLine(member.guild, `⛓️ <@${member.id}> rejoined and went straight back to jail.`);
+    await staffLog(member.guild, `⛓️ <@${member.id}> rejoined and went straight back to jail.`);
     await refreshSticky(member.guild);
   }));
 
@@ -637,4 +755,4 @@ function init(c, dbGetter, extraHooks = {}) {
   });
 }
 
-module.exports = { commands, init, load, routes, NEEDED, _test: { store, jail, release, ensure } };
+module.exports = { commands, init, load, routes, NEEDED, _test: { store, jail, release, ensure, openAppeal, denyAppeal, releaseDue, parseTime } };

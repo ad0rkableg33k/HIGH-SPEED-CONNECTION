@@ -13,7 +13,7 @@ or the web dashboard. Node.js, discord.js, MongoDB.
 | Camera policy | `/camera-setup` `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement` |
 | VC passwords | `/vc-password set \| clear \| status \| panel` |
 | Temp roles and role buttons | `/setup` or dashboard |
-| Jail | `/jail-setup` `/jail` `/unjail` `/jail-timeout` `/jail-kick` `/jail-ban` `/jail-dashboard` |
+| Jail | `/jail-setup` `/jail` `/unjail` `/jail-timeout` `/jail-kick` `/jail-ban` `/jail-record` `/jail-dashboard` |
 | Sticky notes | `/sticky set \| edit \| remove \| list` |
 | Community pool | `/pool total \| setup \| add \| spend \| undo \| goal` |
 | Channel index | `/channel-index` `/export-channels` |
@@ -39,7 +39,7 @@ Speed Match is hibernating. See `other/speed-match/`.
    | `DASHBOARD_URL` | optional | Link shown in `/help` |
    | `PORT` | optional | Default 3000 |
 
-3. In the Developer Portal, enable **Server Members Intent** and **Message Content Intent**.
+3. In the Developer Portal, enable **Server Members Intent**.
 4. Invite it with the permissions it needs:
    https://discord.com/oauth2/authorize?client_id=1533481401922355210&permissions=2253417155652694&integration_type=0&scope=applications.commands+bot
 5. `npm start`. Slash commands register globally on startup.
@@ -62,12 +62,14 @@ Turning the camera on cancels it. Exempt roles are never warned.
 Run `/jail-setup`, pick the staff role (and a bots role if you have one), press **Build jail**.
 Keep the bot's role **above** every role it should be able to remove.
 
-- `/jail who reason notes`: saves and strips their roles, adds `Jailed`, pings staff in `#jail`.
-  The reason is visible to them. Notes are staff only.
-- Unjail, timeout, kick and ban all end the stay. Unjail and timeout give the roles back.
+- `/jail who reason [notes] [time]`: saves and strips their roles, adds `Jailed`, pings staff in `#jail`.
+  The reason is visible to them. Notes are staff only. `time` (`30m`, `2h`, `3d`) auto-releases.
+- `#jail-staff` gets every action, and flags repeat offenders. `/jail-record` shows someone's history.
+- **Appeal** button: opens a form, then a private ticket channel with staff. Staff accept or deny.
+  A denied appeal can be retried after 24 hours.
+- Unjail gives roles back. Timeout does too, then applies a Discord timeout. Kick and ban remove them.
 - Leaving doesn't work: they're re-jailed on return.
-- A transcript goes to `#jail-logs`. `#jail` is purged below the pinned header once nobody
-  present is still jailed.
+- `#jail` is purged below the pinned header once nobody present is still jailed.
 - Permissions are re-checked on every channel change and every 5 minutes.
 - Admins, the owner and bots can't be jailed. Booster and integration roles can't be removed.
 
