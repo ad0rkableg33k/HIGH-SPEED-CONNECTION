@@ -226,6 +226,18 @@ async function mutualGuilds(userId) {
   return hits.filter(Boolean);
 }
 
+// Live voice state in a given server (read from the gateway cache, never stored)
+function voiceNote(g, userId) {
+  const v = g.voiceStates?.cache.get(userId);
+  if (!v?.channel) return '';
+  const f = [];
+  if (v.serverMute || v.selfMute) f.push('muted');
+  if (v.serverDeaf || v.selfDeaf) f.push('deafened');
+  if (v.selfVideo) f.push('camera on');
+  if (v.streaming) f.push('streaming');
+  return `\n   🔊 In voice: **${nm(v.channel.name)}**${f.length ? ` (${f.join(', ')})` : ''}`;
+}
+
 // ---------------------------------------------------------------- the command
 async function fetchMember(guild, id) {
   try {
@@ -268,7 +280,7 @@ async function handle(interaction) {
 
   const mutual = await mutualGuilds(user.id).catch(() => []);
   staff.push(new EmbedBuilder().setColor(0x555566).setTitle(`🌐 Mutual Servers (${mutual.length})`)
-    .setDescription(mutual.length ? clip(mutual.map(g => `• ${nm(g.name)}${g.id === guild.id ? ' _(this server)_' : ''}`).join('\n'), 3800) : 'None (only servers this bot is in are checked).')
+    .setDescription(mutual.length ? clip(mutual.map(g => `• ${nm(g.name)}${g.id === guild.id ? ' _(this server)_' : ''}${voiceNote(g, user.id)}`).join('\n'), 3800) : 'None (only servers this bot is in are checked).')
     .setFooter({ text: 'Staff-only · only you can see this' }));
   return interaction.followUp({ embeds: staff, flags: MessageFlags.Ephemeral });
 }
