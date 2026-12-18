@@ -66,90 +66,83 @@ function activityLine(a) {
 }
 
 // ---------------------------------------------------------------- embeds
-function profileEmbed(user, member) {
+// One compact embed. Rows are skipped when there's nothing to say (no "None" filler).
+function mainEmbed(user, member, guild) {
+  const L = [];
+  const row = (...parts) => { const p = parts.filter(Boolean); if (p.length) L.push(p.join(' · ')); };
+
+  const sAvatar = member?.avatarURL({ size: 1024 });
+  const sBanner = member && typeof member.bannerURL === 'function' ? member.bannerURL({ size: 1024 }) : null;
+  const deco    = typeof user.avatarDecorationURL === 'function' ? user.avatarDecorationURL() : null;
+  const pg      = user.primaryGuild;
+  const links = [
+    `[Avatar](${user.displayAvatarURL({ size: 1024 })})`,
+    sAvatar && `[Server avatar](${sAvatar})`,
+    user.banner && `[Banner](${user.bannerURL({ size: 1024 })})`,
+    sBanner && `[Server banner](${sBanner})`,
+    deco && `[Decoration](${deco})`,
+  ].filter(Boolean).join(', ');
+
+  row(`**ID** ${user.id}`, `**Created** ${when(user.createdTimestamp, 'D')}`, user.bot && '**Bot account**');
+  row(pg?.tag && pg.identityEnabled !== false && `**Tag** \`${nm(pg.tag)}\``,
+      user.accentColor != null && `**Accent** \`${user.hexAccentColor}\``,
+      `**Links** ${links}`);
+  const badges = (user.flags?.toArray?.() || []).map(f => BADGES[f]).filter(Boolean);
+  if (badges.length) L.push(`**Badges** ${badges.join(', ')}`);
+
+  L.push('', '**In this server**');
+  if (!member) {
+    L.push('Not in this server, showing global profile only.');
+  } else {
+    const hr = member.roles.highest;
+    const perms = member.permissions.has(PermissionFlagsBits.Administrator)
+      ? ['Administrator (all)']
+      : KEY_PERMS.filter(([, bit]) => member.permissions.has(bit)).map(([n]) => n);
+    row(member.nickname && `**Nick** ${nm(member.nickname)}`,
+        member.joinedTimestamp && `**Joined** ${when(member.joinedTimestamp, 'D')}`,
+        member.premiumSinceTimestamp && `**Boosting since** ${when(member.premiumSinceTimestamp, 'D')}`);
+    row(hr.id !== guild.id && `**Top role** <@&${hr.id}> (${hr.color ? hr.hexColor : 'no color'})`,
+        `**Perms** ${clip(perms.length ? perms.join(', ') : 'none notable', 220)}`);
+    const until = member.communicationDisabledUntilTimestamp;
+    if (until && until > Date.now()) L.push(`⏳ **Timed out** until ${when(until)} (${when(until, 'R')})`);
+    if (member.pending) L.push('⏸️ **Pending** membership screening');
+
+    const roles = [...member.roles.cache.filter(r => r.id !== guild.id).sort((a, b) => b.position - a.position).values()];
+    if (roles.length) {
+      const shown = roles.length <= 8 ? roles : roles.slice(0, 7);
+      const rest  = roles.length - shown.length;
+      L.push(`**Roles (${roles.length})** ${shown.map(r => `<@&${r.id}>`).join(' ')}${rest ? ` +${rest} more` : ''}`);
+    }
+
+    L.push('', '**Live**');
+    const v = member.voice;
+    let voice = 'Not in a voice channel';
+    if (v?.channel) {
+      const f = [];
+      if (v.serverMute || v.selfMute) f.push('muted');
+      if (v.serverDeaf || v.selfDeaf) f.push('deafened');
+      f.push(v.selfVideo ? 'camera on' : 'camera off');
+      if (v.streaming) f.push('streaming');
+      voice = `🔊 <#${v.channel.id}> (${f.join(', ')})`;
+    }
+    if (PRESENCE_ON) {
+      const p = member.presence;
+      const plat = p?.clientStatus ? Object.keys(p.clientStatus).map(k => ({ desktop: 'Desktop', mobile: 'Mobile', web: 'Web' }[k] || k)).join(', ') : '';
+      row(`${STATUS[p?.status || 'offline'] || p.status}${plat ? ` (${plat})` : ''}`, voice);
+      for (const a of (p?.activities || []).map(activityLine).filter(Boolean).slice(0, 5)) L.push(a);
+    } else {
+      row(voice);
+    }
+  }
+
   const e = new EmbedBuilder()
     .setColor(user.accentColor ?? (member?.displayColor || FALLBACK))
-    .setTitle(clip(user.username, 256))
+    .setTitle(clip(user.globalName && user.globalName !== user.username ? `${user.username} · ${user.globalName}` : user.username, 256))
     .setThumbnail(user.displayAvatarURL({ size: 256 }))
-    .addFields(
-      { name: 'User ID',         value: user.id,                                       inline: true },
-      { name: 'Display Name',    value: nm(user.globalName || user.username),          inline: true },
-      { name: 'Bot Account',     value: user.bot ? 'Yes' : 'No',                       inline: true },
-      { name: 'Account Created', value: when(user.createdTimestamp),                   inline: false },
-      { name: 'Avatar',          value: `[Open full size](${user.displayAvatarURL({ size: 1024 })})`, inline: true },
-    )
+    .setDescription(L.join('\n').slice(0, 4000))
     .setTimestamp();
-
-  if (user.accentColor != null) e.addFields({ name: 'Accent Color', value: `\`${user.hexAccentColor}\``, inline: true });
-
-  const pg = user.primaryGuild;
-  if (pg?.tag && pg.identityEnabled !== false) e.addFields({ name: 'Server Tag', value: `\`${nm(pg.tag)}\``, inline: true });
-
-  const deco = typeof user.avatarDecorationURL === 'function' ? user.avatarDecorationURL() : null;
-  if (deco) e.addFields({ name: 'Avatar Decoration', value: `[View](${deco})`, inline: true });
-
-  const badges = (user.flags?.toArray?.() || []).map(f => BADGES[f]).filter(Boolean);
-  e.addFields({ name: 'Badges', value: badges.length ? badges.join('\n') : 'None', inline: false });
-
-  if (user.banner) e.setImage(user.bannerURL({ size: 512 }));
-  return e;
-}
-
-function serverEmbed(member, guild) {
-  const e = new EmbedBuilder().setColor(member.displayColor || FALLBACK).setTitle('📍 In This Server');
-
-  const sAvatar = member.avatarURL({ size: 1024 });
-  const sBanner = typeof member.bannerURL === 'function' ? member.bannerURL({ size: 512 }) : null;
-  const hr      = member.roles.highest;
-  const timedOut = member.communicationDisabledUntilTimestamp && member.communicationDisabledUntilTimestamp > Date.now();
-  const perms = member.permissions.has(PermissionFlagsBits.Administrator)
-    ? ['Administrator (all permissions)']
-    : KEY_PERMS.filter(([, bit]) => member.permissions.has(bit)).map(([n]) => n);
-
-  e.addFields(
-    { name: 'Nickname',         value: nm(member.nickname),                                          inline: true },
-    { name: 'Joined Server',    value: member.joinedTimestamp ? when(member.joinedTimestamp) : '—',  inline: true },
-    { name: 'Boosting Since',   value: member.premiumSinceTimestamp ? `${when(member.premiumSinceTimestamp, 'D')} (${when(member.premiumSinceTimestamp, 'R')})` : 'Not boosting', inline: true },
-    { name: 'Highest Role',     value: hr.id === guild.id ? '@everyone' : `<@&${hr.id}> · \`${hr.hexColor}\``, inline: true },
-    { name: 'Timeout',          value: timedOut ? `⏳ Until ${when(member.communicationDisabledUntilTimestamp)} (${when(member.communicationDisabledUntilTimestamp, 'R')})` : 'None', inline: true },
-    { name: 'Membership Screening', value: member.pending ? '⏸️ Pending — hasn\'t passed screening yet' : 'Passed / not required', inline: true },
-    { name: 'Server Avatar',    value: sAvatar ? `[Open](${sAvatar})` : 'Using global avatar',       inline: true },
-    { name: 'Server Banner',    value: sBanner ? `[Open](${sBanner})` : 'None',                      inline: true },
-    { name: 'Key Permissions',  value: clip(perms.length ? perms.join(', ') : 'None notable', 400),  inline: false },
-  );
-
-  const roles = member.roles.cache.filter(r => r.id !== guild.id).sort((a, b) => b.position - a.position);
-  if (roles.size) e.addFields({ name: `Roles (${roles.size})`, value: clip(roles.map(r => `<@&${r.id}>`).join(' '), 900) });
-  if (sBanner) e.setImage(sBanner);
-  return e;
-}
-
-function liveEmbed(member) {
-  const e = new EmbedBuilder().setColor(member.displayColor || FALLBACK).setTitle('📡 Live Status');
-
-  // voice
-  const v = member.voice;
-  if (v?.channel) {
-    const f = [];
-    if (v.serverMute) f.push('🔇 Server-muted'); else if (v.selfMute) f.push('🎙️ Self-muted'); else f.push('🎙️ Mic open');
-    if (v.serverDeaf) f.push('🔕 Server-deafened'); else if (v.selfDeaf) f.push('🎧 Self-deafened');
-    f.push(v.selfVideo ? '📷 Camera on' : '📷 Camera off');
-    if (v.streaming) f.push('🖥️ Streaming');
-    e.addFields({ name: 'Voice', value: `🔊 <#${v.channel.id}>\n${f.join(' · ')}` });
-  } else {
-    e.addFields({ name: 'Voice', value: 'Not in a voice channel' });
-  }
-
-  // presence
-  if (!PRESENCE_ON) {
-    e.addFields({ name: 'Status & Activities', value: '_Presence tracking is turned off for this bot._' });
-  } else {
-    const p = member.presence;
-    const plat = p?.clientStatus ? Object.keys(p.clientStatus).map(k => ({ desktop: '🖥️ Desktop', mobile: '📱 Mobile', web: '🌐 Web' }[k] || k)).join(', ') : '';
-    e.addFields({ name: 'Status', value: `${STATUS[p?.status || 'offline'] || p.status}${plat ? `\n${plat}` : ''}` });
-    const acts = (p?.activities || []).map(activityLine).filter(Boolean).slice(0, 5);
-    e.addFields({ name: 'Activities', value: acts.length ? clip(acts.join('\n'), 1000) : 'None' });
-  }
+  const img = sBanner || (user.banner ? user.bannerURL({ size: 512 }) : null);
+  if (img) e.setImage(img);
   return e;
 }
 
@@ -206,14 +199,25 @@ async function sweepGuild(guild) {
   console.log(`[userinfo] sweep ${guild.name}: ${members.size} members, ${ops.length} writes`);
 }
 
-function historyEmbed(doc, user) {
-  const hist = [...(doc?.history || [])].reverse();
-  const lines = hist.slice(0, 15).map(h => `${when(h.at, 'd')} · **${h.type}:** ${nm(h.old)} → ${nm(h.new)}`);
-  const more = hist.length - lines.length;
-  return new EmbedBuilder().setColor(0x555566).setTitle('📜 Previous Names (this server)')
-    .setDescription(lines.length
-      ? clip(lines.join('\n'), 3800) + (more > 0 ? `\n…and ${more} older change${more === 1 ? '' : 's'}` : '')
-      : `No name changes recorded for **${nm(user.username)}** yet. Tracking only started when this feature was deployed.`);
+function staffEmbed(doc, user, member, mutual, guild) {
+  const L = ['🔒 **Staff only.** Only you can see this message. It includes name history and other servers, so it isn\'t shown to the rest of the channel.', ''];
+  L.push('**Previous names (this server)**');
+  if (!member) {
+    L.push('Name history is deleted when a member leaves the server.');
+  } else {
+    const hist = [...(doc?.history || [])].reverse();
+    const lines = hist.slice(0, 15).map(h => `${when(h.at, 'd')} · **${h.type}:** ${nm(h.old)} → ${nm(h.new)}`);
+    const more = hist.length - lines.length;
+    L.push(lines.length ? lines.join('\n') + (more > 0 ? `\n…and ${more} older change${more === 1 ? '' : 's'}` : '')
+                        : 'None recorded yet. Tracking only started when this feature was deployed.');
+  }
+  L.push('', `**Mutual servers (${mutual.length})**`);
+  L.push(mutual.length
+    ? mutual.map(g => `• ${nm(g.name)}${g.id === guild.id ? ' _(this server)_' : ''}${voiceNote(g, user.id)}`).join('\n')
+    : 'None (only servers this bot is in are checked).');
+  return new EmbedBuilder().setColor(0x555566).setTitle(`Staff only · ${clip(user.username, 80)}`)
+    .setDescription(clip(L.join('\n'), 4000))
+    .setFooter({ text: 'Staff only · only you can see this' });
 }
 
 // ---------------------------------------------------------------- mutual servers
@@ -260,29 +264,16 @@ async function handle(interaction) {
   const guild  = interaction.guild;
   const member = await fetchMember(guild, user.id);
 
-  const embeds = [profileEmbed(user, member)];
-  if (member) {
-    embeds.push(serverEmbed(member, guild), liveEmbed(member));
-    await record(member).catch(logErr('record'));
-  } else {
-    embeds.push(new EmbedBuilder().setColor(FALLBACK).setTitle('📍 In This Server').setDescription('Not in this server — showing global profile only.'));
-  }
-  await interaction.editReply({ embeds });
+  if (member) await record(member).catch(logErr('record'));
+  await interaction.editReply({ embeds: [mainEmbed(user, member, guild)] });
 
   const perms = interaction.memberPermissions;
   const isStaff = perms && (perms.has(PermissionFlagsBits.ModerateMembers) || perms.has(PermissionFlagsBits.ManageGuild));
   if (!isStaff) return;
 
-  const staff = [];
-  const doc = member ? await col()?.findOne({ _id: `${guild.id}:${user.id}` }).catch(() => null) : null;
-  staff.push(member ? historyEmbed(doc, user)
-    : new EmbedBuilder().setColor(0x555566).setTitle('📜 Previous Names').setDescription('Name history is deleted when a member leaves the server.'));
-
+  const doc    = member ? await col()?.findOne({ _id: `${guild.id}:${user.id}` }).catch(() => null) : null;
   const mutual = await mutualGuilds(user.id).catch(() => []);
-  staff.push(new EmbedBuilder().setColor(0x555566).setTitle(`🌐 Mutual Servers (${mutual.length})`)
-    .setDescription(mutual.length ? clip(mutual.map(g => `• ${nm(g.name)}${g.id === guild.id ? ' _(this server)_' : ''}${voiceNote(g, user.id)}`).join('\n'), 3800) : 'None (only servers this bot is in are checked).')
-    .setFooter({ text: 'Staff-only · only you can see this' }));
-  return interaction.followUp({ embeds: staff, flags: MessageFlags.Ephemeral });
+  return interaction.followUp({ embeds: [staffEmbed(doc, user, member, mutual, guild)], flags: MessageFlags.Ephemeral });
 }
 
 // ---------------------------------------------------------------- wiring
