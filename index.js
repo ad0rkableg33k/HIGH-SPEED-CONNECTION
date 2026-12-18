@@ -11,6 +11,7 @@ const poolModule = require('./pool');
 const stickyCommand = require('./sticky-command');
 const nekoModule = require('./neko');
 const jailModule = require('./jail');
+const userInfo = require('./userinfo');
 
 // ===========================================================================
 //  MONGODB CONNECTION
@@ -68,8 +69,10 @@ const client = new Client({
     GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
+    ...(process.env.PRESENCE_INTENT === 'true' ? [GatewayIntentBits.GuildPresences] : []),
   ],
 });
+userInfo.init(client, () => db);
 
 // ===========================================================================
 //  CAMERA POLICY CONFIG  (in-memory cache + MongoDB persistence)
@@ -1240,7 +1243,7 @@ const commands = [
   new SlashCommandBuilder().setName('channel-index').setDescription('Post a formatted index of all channels in this server')
     .addStringOption(opt => opt.setName('category').setDescription('Only list channels in this category (optional)').setRequired(false)),
   new SlashCommandBuilder().setName('export-channels').setDescription('Export all channels to a channels.json file'),
-  new SlashCommandBuilder().setName('userinfo').setDescription('Show profile info for a user, even if they left the server')
+  new SlashCommandBuilder().setName('userinfo').setDescription('Show profile, server and live info for a user (staff see extra details)')
     .addUserOption(opt => opt.setName('user').setDescription('The user to look up').setRequired(true)),
   new SlashCommandBuilder().setName('roleinfo').setDescription('Show info about a role')
     .addRoleOption(opt => opt.setName('role').setDescription('The role to look up').setRequired(true)),
@@ -1373,35 +1376,7 @@ client.on('interactionCreate', async (interaction) => {
       return interaction.editReply({ content: `Exported ${data.length} channels.`, files: [{ attachment: stream, name: 'channels.json' }] });
     }
 
-    if (interaction.commandName === 'userinfo') {
-      await interaction.deferReply();
-      const targetUser = interaction.options.getUser('user');
-      const fullUser   = await client.users.fetch(targetUser.id, { force: true });
-      let member = null;
-      try { member = await interaction.guild.members.fetch(targetUser.id); } catch {}
-      const embed = new EmbedBuilder()
-        .setColor(member?.displayHexColor && member.displayHexColor !== '#000000' ? member.displayHexColor : 0x8a2be2)
-        .setTitle(fullUser.username).setThumbnail(fullUser.displayAvatarURL({ size: 256 }))
-        .addFields(
-          { name: 'User ID',         value: fullUser.id,                                              inline: true },
-          { name: 'Display Name',    value: fullUser.globalName || fullUser.username,                  inline: true },
-          { name: 'Bot Account',     value: fullUser.bot ? 'Yes' : 'No',                             inline: true },
-          { name: 'Account Created', value: `<t:${Math.floor(fullUser.createdTimestamp / 1000)}:F>`, inline: false },
-        ).setTimestamp();
-      if (fullUser.banner) embed.setImage(fullUser.bannerURL({ size: 512 }));
-      if (member) {
-        embed.addFields(
-          { name: 'In This Server', value: 'Yes',                                                   inline: true },
-          { name: 'Nickname',       value: member.nickname || '—',                                   inline: true },
-          { name: 'Joined Server',  value: `<t:${Math.floor(member.joinedTimestamp / 1000)}:F>`,    inline: false },
-        );
-        const roles = member.roles.cache.filter(r => r.id !== interaction.guild.id).map(r => r.name);
-        if (roles.length) embed.addFields({ name: `Roles (${roles.length})`, value: roles.join(', ').slice(0, 1024) });
-      } else {
-        embed.addFields({ name: 'In This Server', value: 'No — showing global profile only', inline: true });
-      }
-      return interaction.editReply({ embeds: [embed] });
-    }
+    if (interaction.commandName === 'userinfo') return userInfo.handle(interaction);
 
     if (interaction.commandName === 'roleinfo') {
       const role = interaction.options.getRole('role');
@@ -1605,6 +1580,7 @@ async function main() {
     await registerCommands();
     startVcPwSweeper();
     startTempRoleSweeper();
+    userInfo.onReady().catch(err => console.error('[userinfo] onReady:', err.message));
     const guild = await client.guilds.fetch(GUILD_ID).catch(() => null);
     if (guild) {
       await guild.channels.fetch().catch(() => {});
