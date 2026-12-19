@@ -12,7 +12,12 @@ const stickyCommand = require('./sticky-command');
 const nekoModule = require('./neko');
 const jailModule = require('./jail');
 const userInfo = require('./userinfo');
+const waifu = require('./waifu');
 
+// In your command registration array:
+// commands.push(...waifu.commands.map(c => c.toJSON()));
+
+// After creating `client`:
 // ===========================================================================
 //  MONGODB CONNECTION
 // ===========================================================================
@@ -1284,6 +1289,7 @@ const commands = [
     .addSubcommand(sub => sub.setName('status').setDescription('List locked voice channels (Manage Server)'))
     .addSubcommand(sub => sub.setName('panel').setDescription('Post the Enter Password panel in this channel (Manage Server)')),
   ...nekoModule.commands,
+   ...waifu.commands,
   ...jailModule.commands,
   poolModule.command,
   stickyCommand.command,
@@ -1291,6 +1297,7 @@ const commands = [
 
 poolModule.init(client, () => db);
 nekoModule.init(client);
+waifu.init(client);
 jailModule.init(client, () => db, {
   // Cancel someone's running temp roles when they're jailed.
   takeTempRoles: async (guildId, userId) => {
@@ -1318,7 +1325,7 @@ client.on('interactionCreate', async (interaction) => {
         .setDescription(`💻 **[Open the Dashboard](${DASHBOARD_LINK})**`)
         .addFields(
           { name: '📋 General',        value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo`' },
-          { name: '🐱 Neko',           value: '`/neko` (SFW) · `/nekos` (age-restricted channels, optional `tags`) · `/nekohelp` (guide)' },
+         { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` (NSFW) · `/nekohelp` · `/waifu` · `/waifuhelp` (guide)' },
           { name: '#️⃣ Channel Index',  value: '`/channel-index` `/export-channels`' },
           { name: '📷 Camera Policy',  value: '`/camera-setup` (guided) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`' },
           { name: '🔐 VC Passwords',   value: '`/vc-password set` `clear` `status` `panel`' },
