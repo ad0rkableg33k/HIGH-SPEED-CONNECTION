@@ -1,5 +1,5 @@
 // neko.js — /neko, /nekos and /nekohelp
-const { SlashCommandBuilder, EmbedBuilder, MessageFlags } = require('discord.js');
+const { SlashCommandBuilder, EmbedBuilder, MessageFlags, AttachmentBuilder } = require('discord.js');
 
 const COLOR = 0x8a2be2;
 const EPHEMERAL = MessageFlags.Ephemeral;
@@ -91,6 +91,26 @@ async function moeFetch(apiPath, options = {}) {
   return res.json();
 }
 
+// Why this exists: hotlinking nekos.moe made Discord's image proxy fetch it, and when that fetch failed (slow, rate limited,
+// or the file type didn't match the URL) the picture showed up for a second and then vanished. So we download the image
+// ourselves and upload it as an attachment. Discord then hosts the file and it can't disappear.
+const MAX_UPLOAD = 8 * 1024 * 1024; // safe for every server, even without boosts
+const EXT_BY_TYPE = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
+async function downloadImage(id) {
+  for (const url of [`https://nekos.moe/image/${id}.jpg`, `https://nekos.moe/image/${id}`]) {
+    try {
+      const res = await fetch(url, { headers: { 'User-Agent': NEKOS_MOE_UA }, signal: AbortSignal.timeout(10000) });
+      const type = (res.headers.get('content-type') || '').split(';')[0].trim().toLowerCase();
+      if (!res.ok || !type.startsWith('image/')) continue;
+      if (Number(res.headers.get('content-length') || 0) > MAX_UPLOAD) continue;
+      const buf = Buffer.from(await res.arrayBuffer());
+      if (!buf.length || buf.length > MAX_UPLOAD) continue;
+      return { buf, name: `nekos-${id}.${EXT_BY_TYPE[type] || 'jpg'}` };
+    } catch (err) { console.error(`[nekos] download failed (${url}): ${err.message}`); }
+  }
+  return null;
+}
+
 function pickSafe(images) {
   const ok = (images || []).filter(img => img?.id && !(img.tags || []).some(isBlockedTag));
   return ok.length ? ok[Math.floor(Math.random() * ok.length)] : null;
@@ -145,12 +165,14 @@ async function handleNekos(interaction) {
     const embed = new EmbedBuilder().setColor(COLOR)
       .setTitle('🔞 Random nekos.moe pic')
       .setURL(`https://nekos.moe/post/${img.id}`)
-      .setImage(`https://nekos.moe/image/${img.id}.jpg`)
       .setFooter({ text: 'Powered by nekos.moe' });
+    const file = await downloadImage(img.id);
+    if (file) embed.setImage(`attachment://${file.name}`);
+    else embed.setImage(`https://nekos.moe/image/${img.id}.jpg`); // couldn't download it: fall back to the old hotlink
     const shown = (img.tags || []).slice(0, 12).join(', ');
     const desc = [img.artist ? `**Artist:** ${img.artist}` : null, shown ? `**Tags:** ${shown}` : null].filter(Boolean).join('\n');
     if (desc) embed.setDescription(desc.slice(0, 1000));
-    return interaction.editReply({ embeds: [embed] });
+    return interaction.editReply({ embeds: [embed], ...(file ? { files: [new AttachmentBuilder(file.buf, { name: file.name })] } : {}) });
   } catch (err) {
     console.error('[nekos] error:', err.message);
     return interaction.editReply(err.rateLimited ? '⏳ nekos.moe is rate limiting us. Try again in a few seconds.' : 'The cats escaped. Try again.');
