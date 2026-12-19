@@ -12,6 +12,13 @@ const isBlockedTag = (t) => BLOCKED_TAG_RE.test(String(t)) || BLOCKED_EXTRA_RE.t
 const WAIFU_IM_NSFW_TAGS = new Set(['ecchi', 'hentai', 'ero', 'ass', 'paizuri', 'oral', 'milf']);
 const cooldown = new Map(); // userId -> last use (ms)
 
+// waifu.pics categories (https://api.waifu.pics/{sfw|nsfw}/{category})
+const PICS_SFW = ['waifu', 'neko', 'shinobu', 'megumin', 'bully', 'cuddle', 'cry', 'hug', 'awoo', 'kiss', 'lick', 'pat', 'smug', 'bonk',
+  'yeet', 'blush', 'smile', 'wave', 'highfive', 'handhold', 'nom', 'bite', 'glomp', 'slap', 'kill', 'kick', 'happy', 'wink', 'poke', 'dance', 'cringe'];
+const PICS_NSFW = ['waifu', 'neko', 'trap', 'blowjob'];
+const IM_SFW_SUGGEST = ['waifu', 'maid', 'marin-kitagawa', 'mori-calliope', 'raiden-shogun', 'selfies'];
+const pick = list => list[Math.floor(Math.random() * list.length)];
+
 const waifuCmd = new SlashCommandBuilder()
   .setName('waifu')
   .setDescription('Fetch an image from waifu.im or waifu.pics')
@@ -26,8 +33,9 @@ const waifuCmd = new SlashCommandBuilder()
   )
   .addStringOption(o =>
     o.setName('tags')
-      .setDescription('Tags (comma/space separated for waifu.im, 1 tag for waifu.pics)')
+      .setDescription('Tags (waifu.im: several, waifu.pics: one category). Leave empty for a random pic')
       .setRequired(false)
+      .setAutocomplete(true)
   )
   .addBooleanOption(o =>
     o.setName('nsfw')
@@ -55,14 +63,17 @@ function parseTags(raw, max = 5) {
   )].slice(0, max);
 }
 
+// waifu.im's current API: GET /images with PascalCase params (IncludedTags, IsNsfw) and the results under "items".
+// The old v5 style (/search, included_tags, "images") is what this used to call.
+const WAIFU_IM_UA = 'HighSpeedConnectionBot (github.com/ad0rkableg33k/HIGH-SPEED-CONNECTION)';
+
 async function fetchWaifuIm(tags, nsfw) {
   const params = new URLSearchParams();
-  for (const tag of tags) params.append('included_tags', tag);
-  params.set('height', '>=600');
-  if (nsfw) params.set('is_nsfw', 'true');
+  for (const tag of tags) params.append('IncludedTags', tag); // all tags must match
+  params.set('IsNsfw', nsfw ? 'True' : 'False');              // True = NSFW only, False = SFW only (default is SFW)
 
-  const res = await fetch(`https://api.waifu.im/search?${params.toString()}`, {
-    headers: { 'Accept-Version': 'v5' },
+  const res = await fetch(`https://api.waifu.im/images?${params.toString()}`, {
+    headers: { Accept: 'application/json', 'User-Agent': WAIFU_IM_UA },
     signal: AbortSignal.timeout(8000),
   });
   if (res.status === 429) {
@@ -70,34 +81,39 @@ async function fetchWaifuIm(tags, nsfw) {
     err.rateLimited = true;
     throw err;
   }
+  if (res.status === 400 || res.status === 404) return null; // unknown tag / nothing matched
   if (!res.ok) throw new Error(`waifu.im returned ${res.status}`);
 
   const data = await res.json();
-  const img = (data.images || []).find(item =>
-    item?.url && !(item.tags || []).some(t => isBlockedTag(t?.name || t))
-  );
-  if (!img) return null;
+  const list = data.items || data.images || []; // "images" kept in case an old-style response ever comes back
+  const tagNames = img => (img.tags || []).map(t => (typeof t === 'string' ? t : t?.name)).filter(Boolean);
+
+  // Never show anything with a blocked tag. Pick randomly from what's left so repeat pulls vary.
+  const safe = list.filter(img => (img?.url || img?.id) && !tagNames(img).some(isBlockedTag));
+  if (!safe.length) return null;
+  const img = safe[Math.floor(Math.random() * safe.length)];
+  const link = img.url || `https://cdn.waifu.im/${img.id}${img.extension || ''}`;
 
   return {
-    link: img.url,
-    sauce: img.source || img.url,
+    link,
+    sauce: img.source || link,
     footer: 'Powered by waifu.im',
-    tags: (img.tags || []).map(t => t?.name).filter(Boolean).slice(0, 8),
+    tags: tagNames(img).slice(0, 8),
   };
 }
 
+// No category (or "random") = a random category from the right list. An unknown one is replaced the same way, with a note.
 async function fetchWaifuPics(tag, nsfw) {
   const bucket = nsfw ? 'nsfw' : 'sfw';
-  const cleanTag = encodeURIComponent(tag || 'waifu');
-
-  let res = await fetch(`https://api.waifu.pics/${bucket}/${cleanTag}`, {
-    signal: AbortSignal.timeout(8000),
-  });
-  if (res.status === 404 && tag) {
-    res = await fetch(`https://api.waifu.pics/${bucket}/waifu`, {
-      signal: AbortSignal.timeout(8000),
-    });
+  const list = nsfw ? PICS_NSFW : PICS_SFW;
+  let category = tag, note = '';
+  if (!category || category === 'random') category = pick(list);
+  else if (!list.includes(category)) {
+    note = `ℹ️ \`${category}\` isn't a waifu.pics ${bucket.toUpperCase()} category, so here's a random one.`;
+    category = pick(list);
   }
+
+  const res = await fetch(`https://api.waifu.pics/${bucket}/${category}`, { signal: AbortSignal.timeout(8000) });
   if (res.status === 429) {
     const err = new Error('waifu.pics rate limited');
     err.rateLimited = true;
@@ -108,18 +124,14 @@ async function fetchWaifuPics(tag, nsfw) {
   const data = await res.json();
   if (!data?.url || isBlockedTag(data.url)) return null;
 
-  return {
-    link: data.url,
-    sauce: data.url,
-    footer: 'Powered by waifu.pics',
-    tags: tag ? [tag] : [],
-  };
+  return { link: data.url, sauce: data.url, footer: 'Powered by waifu.pics', tags: [category], note };
 }
 
 async function handleWaifu(interaction) {
   const source = interaction.options.getString('source') || 'im';
   const tags = parseTags(interaction.options.getString('tags') || '', 5);
-  const nsfw = Boolean(interaction.options.getBoolean('nsfw')) || tags.some(t => WAIFU_IM_NSFW_TAGS.has(t));
+  const nsfw = Boolean(interaction.options.getBoolean('nsfw')) || tags.some(t => WAIFU_IM_NSFW_TAGS.has(t))
+    || (source === 'pics' && ['trap', 'blowjob'].includes(tags[0]));
 
   if (tags.some(isBlockedTag)) {
     return interaction.reply({ content: "❌ That tag isn't allowed.", flags: EPHEMERAL });
@@ -144,7 +156,10 @@ async function handleWaifu(interaction) {
       return interaction.editReply('😿 Nothing matched those tags/filters. Try fewer or different tags.');
     }
 
-    const lines = [`**Source:** ${output.sauce}`];
+    const lines = [];
+    if (output.note) lines.push(output.note);
+    if (source === 'pics' && tags.length > 1) lines.push('ℹ️ waifu.pics takes one category, so I only used the first.');
+    lines.push(`**Source:** ${output.sauce}`);
     if (output.tags.length) lines.push(`**Tags:** ${output.tags.join(', ')}`);
 
     const embed = new EmbedBuilder()
@@ -163,13 +178,37 @@ async function handleWaifu(interaction) {
   }
 }
 
+// The dropdown under the "tags" box. waifu.pics: its categories. waifu.im: a few popular tags (you can type any).
+async function handleAutocomplete(interaction) {
+  const focused = interaction.options.getFocused(true);
+  if (focused.name !== 'tags') return interaction.respond([]);
+  const source = interaction.options.getString('source') || 'im';
+  const wantNsfw = Boolean(interaction.options.getBoolean('nsfw')) && interaction.inGuild() && isAgeRestrictedChannel(interaction.channel);
+  const typed = String(focused.value || '').toLowerCase();
+
+  let pool, prefix = '';
+  if (source === 'pics') {
+    pool = wantNsfw ? PICS_NSFW : PICS_SFW;
+  } else {
+    pool = wantNsfw ? [...IM_SFW_SUGGEST, ...WAIFU_IM_NSFW_TAGS] : IM_SFW_SUGGEST;
+    const m = typed.match(/^(.*[,\s])([^,\s]*)$/); // complete only the tag being typed
+    if (m) { prefix = m[1]; }
+  }
+  const needle = source === 'pics' ? typed : typed.slice(prefix.length);
+  const choices = [...pool.filter(t => t.startsWith(needle)), ...pool.filter(t => !t.startsWith(needle) && t.includes(needle))].slice(0, 25)
+    .map(t => ({ name: (prefix + t).slice(0, 100), value: (prefix + t).slice(0, 100) }));
+  return interaction.respond(choices);
+}
+
 async function handleWaifuHelp(interaction) {
   const msg = [
     '**Usage:** `/waifu [source] [tags] [nsfw]`',
     '• `source`: `waifu.im` (multi-tag) or `waifu.pics` (1 tag)',
-    '• `waifu.im` SFW tags: `maid`, `waifu`, `marin-kitagawa`, `mori-calliope`, `raiden-shogun`, `oppai`, `selfies`, `uniform`',
+    '• `waifu.im` SFW tags: `waifu`, `maid`, `marin-kitagawa`, `mori-calliope`, `raiden-shogun`, `selfies` (full list: https://docs.waifu.im)',
     '• `waifu.im` NSFW tags (NSFW channels only): `ecchi`, `hentai`, `ero`, `ass`, `paizuri`, `oral`, `milf`',
-    '• `waifu.pics`: single tag (e.g. `waifu`, `neko`, `shinobu`), falls back to `waifu` if unsupported',
+    '• `waifu.pics`: one category, or leave `tags` empty for a random pic. A dropdown suggests categories as you type.',
+    '• `waifu.pics` SFW: ' + PICS_SFW.map(c => '`' + c + '`').join(' '),
+    '• `waifu.pics` NSFW (NSFW channels only): ' + PICS_NSFW.map(c => '`' + c + '`').join(' '),
   ].join('\n');
   return interaction.reply({ content: msg, flags: EPHEMERAL });
 }
@@ -178,6 +217,10 @@ const handlers = { waifu: handleWaifu, waifuhelp: handleWaifuHelp };
 
 function init(client) {
   client.on('interactionCreate', async (interaction) => {
+    if (interaction.isAutocomplete?.() && interaction.commandName === 'waifu') {
+      try { await handleAutocomplete(interaction); } catch (err) { console.error('[waifu] autocomplete error:', err.message); }
+      return;
+    }
     if (!interaction.isChatInputCommand()) return;
     const run = handlers[interaction.commandName];
     if (!run) return;
