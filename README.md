@@ -14,11 +14,13 @@ or the web dashboard. Node.js, discord.js, MongoDB.
 | VC passwords | `/vc-password set \| clear \| status \| panel` |
 | Temp roles and role buttons | `/setup` or dashboard |
 | Jail | `/jail-setup` `/jail` `/unjail` `/jail-timeout` `/jail-kick` `/jail-ban` `/jail-record` `/jail-dashboard` |
+| Cage Match and Public Viewing | `/jail-setup` (pick the mode) `/cagematch` |
 | Sticky notes | `/sticky set \| edit \| remove \| list` |
 | Community pool | `/pool total \| setup \| add \| spend \| undo \| goal` |
 | Channel index | `/channel-index` `/export-channels` |
 | Lookups and moderation | `/userinfo` `/roleinfo` `/serverinfo` `/botinfo` `/purge` |
 | Neko | `/neko` `/nekos` `/nekohelp` |
+| Waifu | `/waifu` `/waifuhelp` |
 | General | `/help` `/setup` |
 
 Speed Match is hibernating. See `other/speed-match/`.
@@ -38,10 +40,12 @@ Speed Match is hibernating. See `other/speed-match/`.
    | `SESSION_SECRET` | recommended | Keeps logins across restarts |
    | `DASHBOARD_URL` | optional | Link shown in `/help` |
    | `PORT` | optional | Default 3000 |
+   | `WAIFU_IM_API_KEY` | optional | Makes `/waifu` use waifu.im by default (its newer API probably wants a key) |
+   | `FLUXPOINT_API_KEY` | optional | Turns on the Fluxpoint NSFW gif source in `/waifu` |
 
 3. In the Developer Portal, enable **Server Members Intent**.
-4. Invite it with the permissions it needs:
-   https://discord.com/oauth2/authorize?client_id=1533481401922355210&permissions=2253417155652694&integration_type=0&scope=applications.commands+bot
+4. Invite it with the permissions it needs (this includes Move Members, Speak, Stream and Use Soundboard for Cage Match; **if the bot was invited before Cage Match existed, re-invite it or grant those four by hand**):
+   https://discord.com/oauth2/authorize?client_id=1533481401922355210&permissions=2257815204261462&integration_type=0&scope=applications.commands+bot
 5. `npm start`. Slash commands register globally on startup.
 
 ## Deploying
@@ -59,8 +63,10 @@ Turning the camera on cancels it. Exempt roles are never warned.
 
 ## Jail
 
-Run `/jail-setup`, pick the staff role (and a bots role if you have one), press **Build jail**.
-Keep the bot's role **above** every role it should be able to remove.
+Run `/jail-setup` and pick what to set up: **Both**, **Cage Match only** or **Jail only**. Then pick the staff role
+(and a bots role if you have one), flip the options you want, and press **Build**.
+Keep the bot's role **above** every role it should be able to remove, and above `Jailed`, `Cage Match` and `Public Viewing`.
+Servers set up before Cage Match existed keep working as jail-only until `/jail-setup` is run again.
 
 - `/jail who reason [notes] [time]`: saves and strips their roles, adds `Jailed`, pings staff in `#jail`.
   The reason is visible to them. Notes are staff only. `time` (`30m`, `2h`, `3d`) auto-releases.
@@ -70,20 +76,59 @@ Keep the bot's role **above** every role it should be able to remove.
 - Unjail gives roles back. Timeout does too, then applies a Discord timeout. Kick and ban remove them.
 - Leaving doesn't work: they're re-jailed on return.
 - `#jail` is purged below the pinned header once nobody present is still jailed.
+- Everyone with the **Public Viewing** role is pinged when someone is jailed, and can watch `#jail` but not type in it.
 - Permissions are re-checked on every channel change and every 5 minutes.
 - Admins, the owner and bots can't be jailed. Booster and integration roles can't be removed.
+
+## Cage Match
+
+For when two or more people are fighting in a voice or text channel and won't stop. Staff run
+`/cagematch user1 user2 [user3] [user4] [reason]`. The bot saves their roles, gives them the **Cage Match** role, locks them out of every
+other channel and pulls them into the **Cage Match** voice channel (anyone not in voice yet is pulled in the moment they join one).
+The welcome message there mentions the fighters and **@Public Viewing**, with these buttons:
+
+- **We are done fighting**: every fighter has to press it. Staff can press it to release everyone early.
+- **Move to Cage Match VC**: puts you back in the cage voice channel.
+- **Leave the server**: asks "are you sure?" privately, and only **Confirm Leave (Kick)** kicks you.
+
+If any fighter leaves or is kicked, the match ends and everyone else gets their roles back. Fighters can't be jailed at the same time,
+and bots, admins and the owner can't be put in a match. Giving someone the **Cage Match** role by hand works too.
+
+`/jail-setup` options: **Open spectating** lets everyone watch the cage voice channel without the role, and **Delete welcome on end**
+removes the welcome message instead of leaving it with its buttons switched off.
+
+## Public Viewing
+
+A role anyone can opt into from the `#public-viewing` checkpoint channel (inside the jail category). Everyone can see and read it, nobody can type in it,
+and its button gives or removes the **Public Viewing** role. Spectators can view, read, react, connect and use the soundboard in the jail
+and the cage, but can't type or talk there. They keep normal access to the rest of the server. Jailed and Cage Match members can't see the checkpoint.
 
 ## Neko commands
 
 `/neko` is SFW and works anywhere. `/nekos` only works in age-restricted
 channels and takes up to 5 comma-separated tags. Some tags are blocked.
+`/nekos` downloads the picture and uploads it itself, so it can't vanish if nekos.moe is slow.
+
+## Waifu commands
+
+`/waifu [source] [tags] [nsfw]` (guide: `/waifuhelp`). Leave `tags` empty for a random pic. The `tags` box suggests categories as you type.
+
+| Source | What | Token |
+|---|---|---|
+| nekos.best (default) | SFW: `waifu` `neko` `kitsune` `husbando` | none |
+| waifu.im | SFW and NSFW, several tags at once | probably needed: `WAIFU_IM_API_KEY` |
+| Purrbot | NSFW gifs, age-restricted channels only | none |
+| Fluxpoint | NSFW gifs, age-restricted channels only | `FLUXPOINT_API_KEY` |
+
+Turning on `nsfw` on the default source gives an NSFW gif from Purrbot. If waifu.im fails, `/waifu` falls back to nekos.best (SFW)
+or Purrbot (NSFW), says so in the embed, and logs the reason as `[waifu] waifu.im failed`. The same blocked-tag filter as `/nekos` applies everywhere.
 
 ## Files
 
 | File | What |
 |---|---|
 | `index.js` | Bot and dashboard |
-| `jail.js`, `neko.js`, `pool.js`, `sticky-command.js` | Command modules |
+| `jail.js`, `cage-match.js`, `neko.js`, `waifu.js`, `pool.js`, `sticky-command.js` | Command modules (`cage-match.js` is loaded by `jail.js`) |
 | `index.html`, `tos.html`, `privacy.html`, `images/` | Public site |
 | `other/` | Parked things, not loaded by the bot |
 

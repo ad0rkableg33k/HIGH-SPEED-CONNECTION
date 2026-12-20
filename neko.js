@@ -71,6 +71,8 @@ const HELP_PARTS = [
 > *Art credits are shown in each post.*
 > *Images are from **nekos.best** and **nekos.moe.***
 > 
+> **Want more?** \`/waifu\` has more sources (including NSFW gifs in age-restricted channels). \`/waifuhelp\` lists them.
+> 
 > Use \`/nekohelp\` anytime to get this message`,
 ];
 

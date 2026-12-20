@@ -1325,12 +1325,13 @@ client.on('interactionCreate', async (interaction) => {
         .setDescription(`💻 **[Open the Dashboard](${DASHBOARD_LINK})**`)
         .addFields(
           { name: '📋 General',        value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo`' },
-         { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` (NSFW) · `/nekohelp` · `/waifu` · `/waifuhelp` (guide)' },
+         { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` (NSFW) · `/nekohelp` · `/waifu` (nekos.best, or NSFW gifs) · `/waifuhelp` (guide)' },
           { name: '#️⃣ Channel Index',  value: '`/channel-index` `/export-channels`' },
           { name: '📷 Camera Policy',  value: '`/camera-setup` (guided) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`' },
           { name: '🔐 VC Passwords',   value: '`/vc-password set` `clear` `status` `panel`' },
           { name: '📌 Sticky Notes',   value: '`/sticky set` `edit` `remove` `list`' },
-          { name: '⛓️ Jail',           value: '`/jail` `/unjail` `/jail-ban` `/jail-kick` `/jail-timeout` `/jail-record` `/jail-dashboard` (staff) · `/jail-setup` (Manage Server)' },
+          { name: '⛓️ Jail',           value: '`/jail` `/unjail` `/jail-ban` `/jail-kick` `/jail-timeout` `/jail-record` `/jail-dashboard` (staff) · `/jail-setup` (Manage Server: Jail, Cage Match or both)' },
+          { name: '🥊 Cage Match',     value: '`/cagematch` (staff): lock 2 to 4 feuding members into one voice channel until they all press **We are done fighting**. Spectate from `#public-viewing` with the **Public Viewing** role.' },
           { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
           { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
           { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge`' },
@@ -2044,7 +2045,7 @@ function startWebServer() {
     const navItems = [
       ['/', 'Overview'], ['/camera', 'Camera Policy'], ['/camera/setup/1', '✨ Camera Setup (guided)'], ['/channel-index', 'Channel Index'],
       ['/sticky', 'Sticky Posts'],
-      ['/temproles', 'Temp Roles'], ['/vc-password', '🔐 VC Passwords'], ['/jail', '⛓️ Jail'],
+      ['/temproles', 'Temp Roles'], ['/vc-password', '🔐 VC Passwords'], ['/jail', '⛓️ Jail & Cage Match'],
     ];
     const sidebarLinks = navItems.map(([href, label]) =>
       `<a href="${href}${guildId ? '?guild='+guildId : ''}" ${currentPath === href ? 'class="active"' : ''}>${label}</a>`
@@ -2164,7 +2165,7 @@ ${DASH_CSS}
         </table>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:1rem;">
-        ${[['Camera Policy','/camera'],['Channel Index','/channel-index'],['Sticky Posts','/sticky'],['Temp Roles','/temproles'],['VC Passwords','/vc-password'],['Jail','/jail']]
+        ${[['Camera Policy','/camera'],['Channel Index','/channel-index'],['Sticky Posts','/sticky'],['Temp Roles','/temproles'],['VC Passwords','/vc-password'],['Jail & Cage Match','/jail']]
           .map(([label, href]) => `<a href="${href}?guild=${guildId}" style="text-decoration:none;"><div class="card" style="text-align:center;padding:1.25rem;cursor:pointer;" onmouseover="this.style.borderColor='var(--magenta)'" onmouseout="this.style.borderColor=''"><div style="font-size:1.5rem;margin-bottom:.5rem">${{'/camera':'📷','/channel-index':'📋','/sticky':'📌','/temproles':'🎭','/vc-password':'🔐','/jail':'⛓️'}[href]}</div><div style="font-size:.8rem;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)">${label}</div></div></a>`)
           .join('')}
       </div>`;
