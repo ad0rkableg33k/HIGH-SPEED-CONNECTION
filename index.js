@@ -11,6 +11,7 @@ const poolModule = require('./pool');
 const stickyCommand = require('./sticky-command');
 const nekoModule = require('./neko');
 const jailModule = require('./jail');
+const permGuard = require('./permguard');
 const userInfo = require('./userinfo');
 const waifu = require('./waifu');
 
@@ -755,7 +756,8 @@ client.on('interactionCreate', async (interaction) => {
       try {
         let messages = await interaction.channel.messages.fetch({ limit: 100 });
         if (userId !== 'all') messages = messages.filter(m => m.author.id === userId);
-        messages = [...messages.values()].slice(0, amount);
+        const pinnedSkipped = messages.filter(m => m.pinned).size; // pinned messages are never deleted
+        messages = [...messages.filter(m => !m.pinned).values()].slice(0, amount);
         const twoWeeksAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
         const bulkable = messages.filter(m => m.createdTimestamp > twoWeeksAgo);
         const tooOld   = messages.filter(m => m.createdTimestamp <= twoWeeksAgo);
@@ -763,7 +765,7 @@ client.on('interactionCreate', async (interaction) => {
         if (bulkable.length >= 2) { await interaction.channel.bulkDelete(bulkable); deleted += bulkable.length; }
         else if (bulkable.length === 1) { await bulkable[0].delete(); deleted++; }
         for (const m of tooOld) { try { await m.delete(); deleted++; } catch {} }
-        const warn = tooOld.length > 0 ? `\n⚠️ ${tooOld.length} message(s) older than 14 days deleted one-by-one.` : '';
+        const warn = (tooOld.length > 0 ? `\n⚠️ ${tooOld.length} message(s) older than 14 days deleted one-by-one.` : '') + (pinnedSkipped > 0 ? `\n📌 Skipped ${pinnedSkipped} pinned message(s).` : '');
         await interaction.editReply({ content: `✅ Deleted **${deleted}** message(s).${warn}` });
       } catch (err) {
         console.error('[purge] error:', err);
@@ -1291,6 +1293,7 @@ const commands = [
   ...nekoModule.commands,
    ...waifu.commands,
   ...jailModule.commands,
+  ...permGuard.commands,
   poolModule.command,
   stickyCommand.command,
 ].map(cmd => cmd.toJSON());
@@ -1298,7 +1301,15 @@ const commands = [
 poolModule.init(client, () => db);
 nekoModule.init(client);
 waifu.init(client);
+// Sync Guard shares the jail's staff log, and keeps the jail's own lock-outs and channels out of its way.
+permGuard.init(client, () => db, {
+  log: (guild, text) => jailModule.guard.log(guild, text),
+  systemOverwrites: guild => jailModule.guard.lockOverwritesFor(guild),
+  isManaged: (guildId, channelId) => jailModule.guard.isManagedChannel(guildId, channelId),
+});
 jailModule.init(client, () => db, {
+  // The button that opens this server's jail page, shown on the staff control panel.
+  dashboardUrl: guildId => `${DASHBOARD_LINK}/jail?guild=${guildId}`,
   // Cancel someone's running temp roles when they're jailed.
   takeTempRoles: async (guildId, userId) => {
     const mine = tempRoleGrants.filter(g => g.guildId === guildId && g.userId === userId);
@@ -1332,9 +1343,11 @@ client.on('interactionCreate', async (interaction) => {
           { name: '📌 Sticky Notes',   value: '`/sticky set` `edit` `remove` `list`' },
           { name: '⛓️ Jail',           value: '`/jail` `/unjail` `/jail-ban` `/jail-kick` `/jail-timeout` `/jail-record` `/jail-dashboard` (staff) · `/jail-setup` (Manage Server: Jail, Cage Match or both)' },
           { name: '🥊 Cage Match',     value: '`/cagematch` (staff): lock 2 to 4 feuding members into one voice channel until they all press **We are done fighting**. Spectate from `#public-viewing` with the **Public Viewing** role.' },
+          { name: '🛠️ Staff Panel',    value: 'A pinned control panel in the jail staff channel does all of the above with buttons. The web dashboard has the same forms (who, what, where, when).' },
+          { name: '🔁 Sync Guard',     value: '`/syncguard add` `remove` `list` `now` (Manage Server): keep a category\'s channels synced to it, automatically.' },
           { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
           { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
-          { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge`' },
+          { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge` (skips pinned messages)' },
         ).setFooter({ text: 'HIGH-SPEED CONNECTION BOT · Made with 🖤' });
       return interaction.reply({ embeds: [embed] });
     }
@@ -1425,7 +1438,7 @@ client.on('interactionCreate', async (interaction) => {
         .setDescription(
           `You are about to delete up to **${amount}** message(s) in <#${interaction.channel.id}>` +
           (userFilter ? ` from **${userFilter.tag}**` : '') +
-          `.\n\nThis **cannot be undone**. Click Confirm to proceed.`
+          `.\n📌 Pinned messages are skipped.\n\nThis **cannot be undone**. Click Confirm to proceed.`
         );
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`purge:confirm:${amount}:${userFilter?.id || 'all'}`).setLabel('🗑️ Confirm Delete').setStyle(ButtonStyle.Danger),
@@ -1580,6 +1593,7 @@ async function main() {
     loadSticky(),   // sticky posts
     loadVcPw(),     // vc passwords (config + active locks)
     jailModule.load(),
+    permGuard.load(),
   ]);
   console.log('[startup] All configs loaded from MongoDB');
 

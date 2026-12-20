@@ -148,7 +148,7 @@ async function isolate(member, match, cageRole, vcId) {
   await moveOrFlagVc(member, vcId, match);
 }
 
-async function startMatch(guild, moderator, fighterIds, reason, { client, store, save, ensure, staffLog }) {
+async function startMatch(guild, moderator, fighterIds, reason, { client, store, save, ensure, staffLog, afterChange }, extra = {}) {
   const s = store(guild.id), cfg = s.config;
   if (!cfg) return '❌ Run `/jail-setup` first.';
   const uniqueIds = [...new Set(fighterIds)];
@@ -175,7 +175,7 @@ async function startMatch(guild, moderator, fighterIds, reason, { client, store,
   const match = {
     id: matchId, status: 'active', reason: String(reason || 'Fighting in server').slice(0, 300),
     byId: moderator.id, startedAt: Date.now(), fighterIds: uniqueIds, agreedIds: [], pendingVcMove: [],
-    savedRoles: {}, welcomeMessageId: null, vcId: vc.id,
+    savedRoles: {}, welcomeMessageId: null, vcId: vc.id, where: extra.where || null,
   };
   // Save first: if the bot dies mid-way, the match and the saved roles still exist.
   s.cageMatches[matchId] = match;
@@ -193,14 +193,15 @@ async function startMatch(guild, moderator, fighterIds, reason, { client, store,
   const welcome = await vc.send({
     content: `${mentions} <@&${cageRole.id}> ${pubPing}\n\n${WELCOME_TEXT}`,
     embeds: [new EmbedBuilder().setColor(COLOR).setTitle('🥊 Cage Match Active')
-      .setDescription(`**Reason:** ${match.reason}\n**Release rule:** everyone presses **We are done fighting** (${uniqueIds.length}/${uniqueIds.length} needed), or staff release you. If one of you leaves the server, it's over.`)],
+      .setDescription(`**Reason:** ${match.reason}${match.where ? `\n**Where:** <#${match.where}>` : ''}\n**Release rule:** everyone presses **We are done fighting** (${uniqueIds.length}/${uniqueIds.length} needed), or staff release you. If one of you leaves the server, it's over.`)],
     components: [matchButtons(matchId, 0, uniqueIds.length)],
     allowedMentions: { users: uniqueIds, roles: [cageRole.id, ...(cfg.publicViewingRoleId ? [cfg.publicViewingRoleId] : [])] },
   }).catch(err => { console.error('[cage] welcome failed:', err.message); return null; });
 
   if (welcome) { match.welcomeMessageId = welcome.id; await save(guild.id); }
 
-  await staffLog(guild, `🥊 **Cage Match \`${matchId}\`** started by <@${moderator.id}> for ${mentions}\n**Reason:** ${match.reason}`);
+  await staffLog(guild, `🥊 **Cage Match \`${matchId}\`** started by <@${moderator.id}> for ${mentions}\n**Reason:** ${match.reason}${match.where ? `\n**Where:** <#${match.where}>` : ''}`);
+  afterChange?.(guild);
   return `🥊 Cage Match started in <#${vc.id}> for ${mentions}.`;
 }
 
@@ -241,7 +242,7 @@ async function onVoiceStateUpdate(member, newState, { store, save }) {
   }
 }
 
-async function endMatch(guild, matchId, outcome, { store, save, staffLog }) {
+async function endMatch(guild, matchId, outcome, { store, save, staffLog, afterChange }) {
   const s = store(guild.id), cfg = s.config;
   const match = s.cageMatches?.[matchId];
   if (!match || match.status !== 'active') return;
@@ -275,6 +276,7 @@ async function endMatch(guild, matchId, outcome, { store, save, staffLog }) {
     userId: match.fighterIds[0],
     tag: match.fighterIds.map(id => `<@${id}>`).join(', '),
     reason: `Cage Match: ${match.reason}`,
+    where: match.where || null,
     byId: match.byId,
     jailedAt: match.startedAt,
     endedAt: Date.now(),
@@ -284,13 +286,14 @@ async function endMatch(guild, matchId, outcome, { store, save, staffLog }) {
   });
   await save(guild.id);
   await staffLog(guild, `🏁 Cage Match \`${matchId}\` ended (**${outcome}**).`);
+  afterChange?.(guild);
 }
 
-async function onMemberLeave(guild, userId, { store, save, staffLog }) {
-  const s = store(guild.id);
+async function onMemberLeave(guild, userId, ctx) {
+  const s = ctx.store(guild.id);
   const match = findMatchForUser(s, userId);
   if (!match) return;
-  await endMatch(guild, match.id, `combatant <@${userId}> left the server`, { store, save, staffLog });
+  await endMatch(guild, match.id, `combatant <@${userId}> left the server`, ctx);
 }
 
 async function handleInteraction(i, ctx) {
@@ -361,6 +364,7 @@ module.exports = {
   ensureCageResources,
   isInActiveMatch,
   startMatch,
+  endMatch,
   onRoleAssigned,
   onVoiceStateUpdate,
   onMemberLeave,

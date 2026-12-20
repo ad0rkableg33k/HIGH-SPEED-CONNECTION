@@ -463,7 +463,7 @@
       <div class="feature-card">
         <span class="feature-icon">⛓️</span>
         <div class="feature-name">JAIL & CAGE MATCH</div>
-        <p class="feature-desc">Isolate disruptive members without kicking or banning. Roles are saved and restored, leaving and rejoining doesn't get them out. Timed sentences, appeal tickets and repeat offender records. Cage Match locks feuding members into one voice channel until they all agree to stop, with a Public Viewing role so everyone else can watch but not chat.</p>
+        <p class="feature-desc">Isolate disruptive members without kicking or banning. A pinned staff panel and the web dashboard do everything the commands do. Roles are saved and restored, leaving and rejoining doesn't get them out. Timed sentences, appeal tickets and repeat offender records. Cage Match locks feuding members into one voice channel until they all agree to stop, with a Public Viewing role so everyone else can watch but not chat.</p>
       </div>
       <div class="feature-card">
         <span class="feature-icon">🔐</span>
@@ -498,7 +498,7 @@
       <div class="feature-card">
         <span class="feature-icon">🔍</span>
         <div class="feature-name">LOOKUPS & MODERATION</div>
-        <p class="feature-desc">User, role and server info (even for users who left), and message purge with a confirm step.</p>
+        <p class="feature-desc">User, role and server info (even for users who left), and message purge (pinned messages are skipped) with a confirm step.</p>
       </div>
       <div class="feature-card">
         <span class="feature-icon">💻</span>
@@ -554,7 +554,7 @@
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/jail</span>
-        <span class="cmd-desc">Jail a member with a reason, optional staff notes and an optional timed sentence.</span>
+        <span class="cmd-desc">Jail a member with a reason, optional staff notes, an optional timed sentence and where it happened.</span>
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/unjail</span>
@@ -578,7 +578,11 @@
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/cagematch</span>
-        <span class="cmd-desc">Send 2 to 4 members to the Cage Match voice channel to sort it out. Staff only.</span>
+        <span class="cmd-desc">Send 2 to 4 members to the Cage Match voice channel to sort it out, with an optional reason and where it happened. Staff only.</span>
+      </div>
+      <div class="cmd-row">
+        <span class="cmd-name">/syncguard</span>
+        <span class="cmd-desc">Keep a category's channels synced to it, automatically. <code>add</code>, <code>remove</code>, <code>list</code>, <code>now</code>. Requires Manage Server.</span>
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/jail-dashboard</span>
@@ -622,7 +626,7 @@
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/purge</span>
-        <span class="cmd-desc">Bulk delete messages with a confirm step. Requires Manage Messages.</span>
+        <span class="cmd-desc">Bulk delete messages with a confirm step. Pinned messages are always skipped. Requires Manage Messages.</span>
       </div>
       <div class="cmd-row">
         <span class="cmd-name">/neko</span>

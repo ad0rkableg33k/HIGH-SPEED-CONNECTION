@@ -15,10 +15,11 @@ or the web dashboard. Node.js, discord.js, MongoDB.
 | Temp roles and role buttons | `/setup` or dashboard |
 | Jail | `/jail-setup` `/jail` `/unjail` `/jail-timeout` `/jail-kick` `/jail-ban` `/jail-record` `/jail-dashboard` |
 | Cage Match and Public Viewing | `/jail-setup` (pick the mode) `/cagematch` |
+| Sync Guard | `/syncguard add` `remove` `list` `now` |
 | Sticky notes | `/sticky set \| edit \| remove \| list` |
 | Community pool | `/pool total \| setup \| add \| spend \| undo \| goal` |
 | Channel index | `/channel-index` `/export-channels` |
-| Lookups and moderation | `/userinfo` `/roleinfo` `/serverinfo` `/botinfo` `/purge` |
+| Lookups and moderation | `/userinfo` `/roleinfo` `/serverinfo` `/botinfo` `/purge` (skips pinned messages) |
 | Neko | `/neko` `/nekos` `/nekohelp` |
 | Waifu | `/waifu` `/waifuhelp` |
 | General | `/help` `/setup` |
@@ -44,8 +45,8 @@ Speed Match is hibernating. See `other/speed-match/`.
    | `FLUXPOINT_API_KEY` | optional | Turns on the Fluxpoint NSFW gif source in `/waifu` |
 
 3. In the Developer Portal, enable **Server Members Intent**.
-4. Invite it with the permissions it needs (this includes Move Members, Speak, Stream and Use Soundboard for Cage Match; **if the bot was invited before Cage Match existed, re-invite it or grant those four by hand**):
-   https://discord.com/oauth2/authorize?client_id=1533481401922355210&permissions=2257815204261462&integration_type=0&scope=applications.commands+bot
+4. Invite it with the permissions it needs (this includes Move Members, Speak, Stream and Use Soundboard for Cage Match; **if the bot was invited before Cage Match existed, re-invite it or grant those four by hand**. **View Audit Log** is also included: it lets the jail tell admin changes from everyone else's (see below)):
+   https://discord.com/oauth2/authorize?client_id=1533481401922355210&permissions=2257815204261590&integration_type=0&scope=applications.commands+bot
 5. `npm start`. Slash commands register globally on startup.
 
 ## Deploying
@@ -68,8 +69,9 @@ Run `/jail-setup` and pick what to set up: **Both**, **Cage Match only** or **Ja
 Keep the bot's role **above** every role it should be able to remove, and above `Jailed`, `Cage Match` and `Public Viewing`.
 Servers set up before Cage Match existed keep working as jail-only until `/jail-setup` is run again.
 
-- `/jail who reason [notes] [time]`: saves and strips their roles, adds `Jailed`, pings staff in `#jail`.
+- `/jail who reason [notes] [time] [where]`: saves and strips their roles, adds `Jailed`, pings staff in `#jail`.
   The reason is visible to them. Notes are staff only. `time` (`30m`, `2h`, `3d`) auto-releases.
+  `where` is the channel it happened in, shown in `#jail`, the staff log, the dashboard and the history.
 - `#jail-staff` gets every action, and flags repeat offenders. `/jail-record` shows someone's history.
 - **Appeal** button: opens a form, then a private ticket channel with staff. Staff accept or deny.
   A denied appeal can be retried after 24 hours.
@@ -77,13 +79,32 @@ Servers set up before Cage Match existed keep working as jail-only until `/jail-
 - Leaving doesn't work: they're re-jailed on return.
 - `#jail` is purged below the pinned header once nobody present is still jailed.
 - Everyone with the **Public Viewing** role is pinged when someone is jailed, and can watch `#jail` but not type in it.
-- Permissions are re-checked on every channel change and every 5 minutes.
+- Permissions are re-checked on every channel change and every 5 minutes. **Admins, the owner and other bots are never fought.**
+  Extra roles and permissions you add to a jail channel are left alone. If an admin changes the jail's own settings
+  on purpose, the bot accepts it, leaves that channel exactly as they set it, and says so quietly in the staff channel
+  instead of putting it back. Anyone else's changes are put back. To tell them apart the bot reads the audit log, so give it
+  **View Audit Log**. Without it, the bot can't tell who made a change and puts it back. Pressing **Build** in `/jail-setup`
+  forgets the admin-approved channels and restores everything to default.
 - Admins, the owner and bots can't be jailed. Booster and integration roles can't be removed.
+
+## Staff control panel
+
+A pinned panel in the jail staff channel (posted by the bot within a few minutes of an update, and on every **Build**; if someone
+deletes it, it comes back) so nobody has to remember the commands. Buttons for **Jail someone**, **Start Cage Match**,
+**Unjail / Timeout / Kick / Ban**, **End a Cage Match**, **Who's in right now** and a link to the dashboard. Pick the member(s) from a
+menu, then fill in a short form (what for, notes, how long, where). Only staff can use it and the menus are private to the person clicking.
+The counts on it update as people are jailed and released.
+
+## Web dashboard (jail page)
+
+The jail page now has forms to **jail someone** and to **start a Cage Match**, with who (a username or an ID), what (the reason),
+where (pick the channel) and when (how long). Active prisoners and Cage Matches show the same who / what / where / when, with
+**End match** for staff. Everything the commands do can be done from the page or from Discord.
 
 ## Cage Match
 
 For when two or more people are fighting in a voice or text channel and won't stop. Staff run
-`/cagematch user1 user2 [user3] [user4] [reason]`. The bot saves their roles, gives them the **Cage Match** role, locks them out of every
+`/cagematch user1 user2 [user3] [user4] [reason] [where]`. The bot saves their roles, gives them the **Cage Match** role, locks them out of every
 other channel and pulls them into the **Cage Match** voice channel (anyone not in voice yet is pulled in the moment they join one).
 The welcome message there mentions the fighters and **@Public Viewing**, with these buttons:
 
@@ -96,6 +117,18 @@ and bots, admins and the owner can't be put in a match. Giving someone the **Cag
 
 `/jail-setup` options: **Open spectating** lets everyone watch the cage voice channel without the role, and **Delete welcome on end**
 removes the welcome message instead of leaving it with its buttons switched off.
+
+## Sync Guard
+
+For servers that give people their own categories (boosters, VIPs, friends) where they can change whatever they like inside it.
+Channels only follow their category's permissions while they are **synced** to it, so Sync Guard watches the categories (or single
+channels) you choose and puts anything that drifted back in sync, automatically.
+
+- `/syncguard add` a category (everything in it) or a single channel. It's checked right away.
+- It reacts when someone edits a watched channel, edits the category (the channels follow), or creates or moves a channel into it, and it re-checks everything every 10 minutes.
+- `/syncguard remove`, `/syncguard list` (shows what is in sync) and `/syncguard now` (re-sync everything immediately). Needs **Manage Server**.
+- The jail's lock-outs for `Jailed` and `Cage Match` stay on every channel and are never compared, so the two never fight. The jail's own channels are never touched.
+- Needs the bot to have **Manage Channels** and the permissions it copies (a bot can only hand out permissions it holds). If it can't sync something, it says so in the jail staff channel.
 
 ## Public Viewing
 

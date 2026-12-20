@@ -4,6 +4,7 @@ const {
   RoleSelectMenuBuilder, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
   ChannelType, OverwriteType, MessageFlags,
 } = require('discord.js');
+const { UserSelectMenuBuilder, AuditLogEvent } = require('discord.js');
 const cageMatch = require('./cage-match');
 
 const COLOR = 0x8a2be2;
@@ -161,10 +162,49 @@ function matches(channel, wanted) {
     return o && o.allow.bitfield === sum(w.allow) && o.deny.bitfield === sum(w.deny);
   });
 }
-// Returns true if something had to be fixed.
-async function enforceChannel(channel) {
+// ── permission enforcement that gets out of an admin's way ──────────────────
+// Required entries are MERGED into what's there, so extra roles/permissions an admin adds are never touched.
+function mergeRequired(channel, wanted) {
+  const out = new Map([...channel.permissionOverwrites.cache.values()].map(o => [o.id, { id: o.id, type: o.type, allow: o.allow.bitfield, deny: o.deny.bitfield }]));
+  let changed = false;
+  for (const w of wanted) {
+    const wa = sum(w.allow), wd = sum(w.deny);
+    const had = out.has(w.id);
+    const cur = out.get(w.id) || { id: w.id, type: w.type, allow: 0n, deny: 0n };
+    if (!had && (wa | wd) === 0n) continue;
+    const allow = (cur.allow | wa) & ~wd, deny = (cur.deny | wd) & ~wa;
+    if (!had || allow !== cur.allow || deny !== cur.deny) { changed = true; out.set(w.id, { ...cur, allow, deny }); }
+  }
+  return changed ? [...out.values()] : null;
+}
+
+// Did this update touch permissions (or move the channel)? Renames and topic edits don't matter.
+function overwritesChanged(oldCh, newCh) {
+  if (oldCh.parentId !== newCh.parentId) return true;
+  const key = ch => [...(ch.permissionOverwrites?.cache?.values() || [])].map(o => `${o.id}:${o.allow.bitfield}:${o.deny.bitfield}`).sort().join('|');
+  return key(oldCh) !== key(newCh);
+}
+
+// Who made the change? 'admin' = owner, an Administrator, or another bot: accepted, never reverted.
+// 'unknown' = I can't read the audit log (give me View Audit Log), so I fall back to putting it back.
+async function changedBy(channel) {
+  try {
+    const logs = await channel.guild.fetchAuditLogs({ limit: 8 });
+    const kinds = [AuditLogEvent.ChannelUpdate, AuditLogEvent.ChannelOverwriteCreate, AuditLogEvent.ChannelOverwriteUpdate, AuditLogEvent.ChannelOverwriteDelete];
+    const e = logs.entries.find(x => x.targetId === channel.id && Date.now() - x.createdTimestamp < 30000 && kinds.includes(x.action));
+    if (!e?.executorId) return { kind: 'unknown' };
+    if (e.executorId === client.user.id) return { kind: 'self' };
+    const member = await channel.guild.members.fetch(e.executorId).catch(() => null);
+    const admin = e.executorId === channel.guild.ownerId || e.executor?.bot || member?.permissions.has(P.Administrator);
+    return { kind: admin ? 'admin' : 'other', id: e.executorId };
+  } catch { return { kind: 'unknown' }; }
+}
+
+// Returns true if something had to be fixed. { dry: true } only checks.
+async function enforceChannel(channel, { dry = false } = {}) {
   const s = store(channel.guild.id), cfg = s.config;
   if (!cfg || channel.isThread?.() || !channel.permissionOverwrites) return false;
+  if (cfg.adminOverrides?.includes(channel.id)) return false; // an admin set this one up on purpose
   const guild = channel.guild, mode = modeOf(cfg);
   const jailArea = [cfg.categoryId, cfg.channelId, cfg.staffChannelId].filter(Boolean).includes(channel.id);
   const appellant = Object.values(s.active).find(r => r.appeal?.channelId === channel.id);
@@ -175,8 +215,10 @@ async function enforceChannel(channel) {
     else if (appellant) wanted = ticketOverwrites(guild, cfg, appellant.userId);
     else if (jailArea) wanted = mode === 'cage' ? staffOnlyOverwrites(guild, cfg) : jailOverwrites(guild, cfg, channel.id === cfg.staffChannelId);
     if (wanted) {
-      if (matches(channel, wanted)) return false;
-      await channel.permissionOverwrites.set(wanted, why);
+      const merged = mergeRequired(channel, wanted);
+      if (!merged) return false;
+      if (dry) return true;
+      await channel.permissionOverwrites.set(merged, why);
       return true;
     }
     // Every other channel: lock the Jailed and Cage Match roles out.
@@ -184,16 +226,33 @@ async function enforceChannel(channel) {
     const lock = async (roleId, list, reason) => {
       const o = channel.permissionOverwrites.cache.get(roleId);
       const want = sum(list);
-      if (o && (o.deny.bitfield & want) === want && o.allow.bitfield === 0n) return;
+      if (o && (o.deny.bitfield & want) === want && (o.allow.bitfield & want) === 0n) return;
+      changed = true;
+      if (dry) return;
       await channel.permissionOverwrites.edit(roleId,
         Object.fromEntries(Object.keys(P).filter(k => list.includes(P[k])).map(k => [k, false])),
         { type: OverwriteType.Role, reason });
-      changed = true;
     };
     if (cfg.jailedRoleId && mode !== 'cage') await lock(cfg.jailedRoleId, LOCKED_OUT, 'Jail: lock Jailed role out');
     if (cfg.cageRoleId && mode !== 'jail') await lock(cfg.cageRoleId, cageMatch.CAGE_LOCKED_OUT, 'Cage Match: lock Cage Match role out');
     return changed;
   } catch (err) { console.error(`[jail] perms on #${channel.name}:`, err.message); return 'failed'; }
+}
+
+// For the Sync Guard module: the entries every ordinary channel carries for the jail, and which channels are the jail's own.
+function lockOverwritesFor(guild) {
+  const cfg = store(guild.id).config;
+  if (!cfg) return [];
+  const mode = modeOf(cfg), out = [];
+  if (cfg.jailedRoleId && mode !== 'cage') out.push({ id: cfg.jailedRoleId, type: OverwriteType.Role, allow: 0n, deny: sum(LOCKED_OUT) });
+  if (cfg.cageRoleId && mode !== 'jail') out.push({ id: cfg.cageRoleId, type: OverwriteType.Role, allow: 0n, deny: sum(cageMatch.CAGE_LOCKED_OUT) });
+  return out;
+}
+function isManagedChannel(guildId, channelId) {
+  const s = store(guildId), cfg = s.config;
+  if (!cfg) return false;
+  return [cfg.categoryId, cfg.channelId, cfg.staffChannelId, cfg.checkpointChannelId, cfg.cageVcId].includes(channelId)
+    || Object.values(s.active).some(r => r.appeal?.channelId === channelId);
 }
 
 // Create anything missing, then fix every channel. Safe to run repeatedly.
@@ -260,6 +319,7 @@ async function ensure(guild) {
     }
   }
   if (extras && mode !== 'jail') await cageMatch.ensureCageResources(guild, cfg, client.user.id);
+  await ensurePanel(guild).catch(err => console.error('[jail] panel:', err.message));
   await save(guild.id);
 
   let fixed = 0; const failed = [];
@@ -296,6 +356,7 @@ function stickyEmbed(guild) {
     .setFooter({ text: 'Appeal is for the jailed. Everything else is staff only.' });
 }
 async function refreshSticky(guild) {
+  schedulePanel(guild);
   const s = store(guild.id), cfg = s.config;
   const ch = guild.channels.cache.get(cfg?.channelId); if (!ch) return;
   try {
@@ -339,6 +400,135 @@ async function purgeIfEmpty(guild) {
   } catch (err) { console.error('[jail] purge failed:', err.message); return false; }
 }
 
+// ── staff control panel (lives pinned in the staff channel) ──────────────
+const pending = new Map(); // short token -> { ids }   (custom IDs are capped at 100 characters)
+const newToken = () => Math.random().toString(36).slice(2, 10);
+
+function cageCtx() {
+  return { client, store, save, queue, isStaff, staffLog, ensure, afterChange: schedulePanel };
+}
+
+function panelPayload(guild) {
+  const s = store(guild.id), cfg = s.config, mode = modeOf(cfg);
+  const hasJail = mode !== 'cage', hasCage = !!cfg.setupMode && mode !== 'jail';
+  const jailed = Object.keys(s.active).length;
+  const bouts = Object.values(s.cageMatches || {}).filter(m => m.status === 'active').length;
+  const fields = [];
+  if (hasJail) fields.push({ name: '⛓️ Jail', value: `**${jailed}** in jail right now\nJail someone, or unjail / timeout / kick / ban a prisoner.`, inline: true });
+  if (hasCage) fields.push({ name: '🥊 Cage Match', value: `**${bouts}** active\nLock 2 to 4 feuding members in the cage, or end a match early.`, inline: true });
+  const embed = new EmbedBuilder().setColor(COLOR).setTitle('🛠️ Staff Control Panel')
+    .setDescription('Everything the commands do, as buttons. Only staff can use them, and the menus that open are private to you.')
+    .addFields(fields).setFooter({ text: 'Same as /jail, /cagematch and the web dashboard' });
+
+  const top = [];
+  if (hasJail) top.push(new ButtonBuilder().setCustomId('jail:panel:jail').setLabel('Jail someone').setEmoji('⛓️').setStyle(ButtonStyle.Danger));
+  if (hasCage) top.push(new ButtonBuilder().setCustomId('jail:panel:cage').setLabel('Start Cage Match').setEmoji('🥊').setStyle(ButtonStyle.Primary));
+  top.push(new ButtonBuilder().setCustomId('jail:panel:list').setLabel('Who\'s in right now').setEmoji('📋').setStyle(ButtonStyle.Secondary));
+  const url = hooks.dashboardUrl?.(guild.id);
+  if (url) top.push(new ButtonBuilder().setLabel('Dashboard').setStyle(ButtonStyle.Link).setURL(url));
+  const rows = [new ActionRowBuilder().addComponents(top)];
+
+  const second = [];
+  if (hasJail) for (const [k, a] of Object.entries(ACTIONS)) second.push(new ButtonBuilder().setCustomId(`jail:act:${k}`).setLabel(a.label).setStyle(a.style));
+  if (hasCage) second.push(new ButtonBuilder().setCustomId('jail:panel:endcage').setLabel('End a Cage Match').setEmoji('🏁').setStyle(ButtonStyle.Secondary));
+  if (second.length) rows.push(new ActionRowBuilder().addComponents(second));
+  return { embeds: [embed], components: rows, allowedMentions: { parse: [] } };
+}
+
+async function ensurePanel(guild) {
+  const cfg = store(guild.id).config;
+  const ch = guild.channels.cache.get(cfg?.staffChannelId);
+  if (!ch) return;
+  let msg = cfg.panelMessageId ? await ch.messages.fetch(cfg.panelMessageId).catch(() => null) : null;
+  const payload = panelPayload(guild);
+  if (msg) { await msg.edit(payload).catch(() => {}); return; }
+  msg = await ch.send(payload).catch(err => { console.error('[jail] panel post failed:', err.message); return null; });
+  if (msg) { cfg.panelMessageId = msg.id; await save(guild.id); await msg.pin().catch(() => {}); }
+}
+const panelTimers = new Map();
+function schedulePanel(guild) {
+  if (!guild || !store(guild.id).config) return;
+  clearTimeout(panelTimers.get(guild.id));
+  panelTimers.set(guild.id, setTimeout(() => ensurePanel(guild).catch(err => console.error('[jail] panel:', err.message)), 2500));
+}
+
+// "#channel", "<#id>", a bare ID, or a channel name -> a channel ID (or null)
+function resolveChannelRef(guild, text) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  const id = t.match(/\d{17,20}/)?.[0];
+  if (id && guild.channels.cache.has(id)) return id;
+  const name = t.replace(/^#/, '').toLowerCase();
+  return guild.channels.cache.find(c => c.type !== ChannelType.GuildCategory && c.name.toLowerCase() === name)?.id || null;
+}
+
+const field = (id, label, { style = TextInputStyle.Short, required = false, max = 300, placeholder = '' } = {}) =>
+  new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(style).setRequired(required).setMaxLength(max).setPlaceholder(placeholder));
+
+async function handlePanel(i, { guild, me, cfg, quiet, a, b }) {
+  const s = store(guild.id);
+  const got = id => { try { return i.fields.getTextInputValue(id).trim(); } catch { return ''; } };
+
+  if (a === 'list') return i.reply({ ...dashboardMessage(guild), flags: EPH });
+
+  if (a === 'jail') {
+    if (modeOf(cfg) === 'cage') return i.reply(quiet('❌ Jail isn\'t set up here (Cage Match only).'));
+    return i.reply({ content: '⛓️ **Who are we jailing?**', flags: EPH, components: [new ActionRowBuilder().addComponents(
+      new UserSelectMenuBuilder().setCustomId('jail:panel:jailwho').setPlaceholder('Pick a member').setMinValues(1).setMaxValues(1))] });
+  }
+  if (a === 'jailwho') {
+    return i.showModal(new ModalBuilder().setCustomId(`jail:panel:jailform:${i.values[0]}`).setTitle('Jail them').addComponents(
+      field('reason', 'What for? (they can see this)', { required: true, placeholder: 'e.g. spamming the chat' }),
+      field('notes', 'Private staff notes', { style: TextInputStyle.Paragraph }),
+      field('time', 'For how long?', { max: 20, placeholder: '30m, 2h, 3d, 1d12h. Blank = until released' }),
+      field('where', 'Where did it happen?', { max: 100, placeholder: '#channel name, or paste its ID' })));
+  }
+  if (a === 'jailform') {
+    await i.deferReply({ flags: EPH });
+    const whereText = got('where'), where = resolveChannelRef(guild, whereText);
+    if (whereText && !where) return i.editReply(quiet(`❌ I couldn't find a channel called "${whereText}". Leave it blank or paste the channel ID.`));
+    return i.editReply(quiet(await jail(guild, me, b, got('reason'), got('notes'), got('time'), where)));
+  }
+
+  if (a === 'cage') {
+    if (!cfg.setupMode || modeOf(cfg) === 'jail') return i.reply(quiet('❌ Cage Match isn\'t set up. Run `/jail-setup` and pick Both or Cage Match.'));
+    return i.reply({ content: '🥊 **Who is fighting?** Pick 2 to 4 members.', flags: EPH, components: [new ActionRowBuilder().addComponents(
+      new UserSelectMenuBuilder().setCustomId('jail:panel:cagewho').setPlaceholder('Pick 2 to 4 members').setMinValues(2).setMaxValues(4))] });
+  }
+  if (a === 'cagewho') {
+    const token = newToken();
+    pending.set(token, { ids: i.values });
+    setTimeout(() => pending.delete(token), 15 * 60 * 1000).unref?.();
+    return i.showModal(new ModalBuilder().setCustomId(`jail:panel:cageform:${token}`).setTitle('Start a Cage Match').addComponents(
+      field('reason', 'What are they fighting about?', { required: true }),
+      field('where', 'Where did it happen?', { max: 100, placeholder: '#channel name, or paste its ID' })));
+  }
+  if (a === 'cageform') {
+    const p = pending.get(b);
+    if (!p) return i.reply(quiet('⌛ That took too long. Press **Start Cage Match** again.'));
+    await i.deferReply({ flags: EPH });
+    const whereText = got('where'), where = resolveChannelRef(guild, whereText);
+    if (whereText && !where) return i.editReply(quiet(`❌ I couldn't find a channel called "${whereText}". Leave it blank or paste the channel ID.`));
+    pending.delete(b);
+    return i.editReply(quiet(await queue(guild.id, () => cageMatch.startMatch(guild, me, p.ids, got('reason') || 'Fighting in server', cageCtx(), { where }))));
+  }
+
+  if (a === 'endcage') {
+    const live = Object.values(s.cageMatches || {}).filter(m => m.status === 'active');
+    if (!live.length) return i.reply(quiet('Nobody is in the cage right now.'));
+    const name = id => guild.members.cache.get(id)?.user.username || id;
+    return i.reply({ content: '🏁 **Which Cage Match should end?** Everyone in it gets their roles back.', flags: EPH, components: [new ActionRowBuilder().addComponents(
+      new StringSelectMenuBuilder().setCustomId('jail:panel:endpick').setPlaceholder('Pick a match')
+        .addOptions(live.slice(0, 25).map(m => ({ label: m.fighterIds.map(name).join(' vs ').slice(0, 100), description: String(m.reason).slice(0, 100), value: m.id }))))] });
+  }
+  if (a === 'endpick') {
+    await i.deferUpdate();
+    await queue(guild.id, () => cageMatch.endMatch(guild, i.values[0], `released by staff <@${me.id}>`, cageCtx()));
+    return i.editReply({ content: '🏁 Cage Match ended.', components: [] });
+  }
+}
+
+
 // ── jail / release ──────────────────────────────────────────────────────
 // Roles the bot can never remove: @everyone, booster/integration roles, anything above the bot.
 const stuckRoles = member => member.roles.cache.filter(r => r.id !== member.guild.id && (r.managed || !r.editable));
@@ -355,7 +545,7 @@ async function applyJail(member, rec) {
   if (!inMatch && member.voice?.channelId) await member.voice.disconnect('Jail').catch(() => {});
 }
 
-async function jail(guild, moderator, userId, reason, notes, time) {
+async function jail(guild, moderator, userId, reason, notes, time, where) {
   return queue(guild.id, async () => {
     const s = store(guild.id), cfg = s.config;
     if (!cfg) return '❌ Run `/jail-setup` first.';
@@ -378,7 +568,7 @@ async function jail(guild, moderator, userId, reason, notes, time) {
     const temp = (await hooks.takeTempRoles?.(guild.id, userId)) || { added: [], restore: [] };
     const rec = { userId, tag: member.user.tag, reason: reason.slice(0, 300), notes: (notes || '').slice(0, 300), byId: moderator.id, byTag: moderator.user.tag,
       jailedAt: Date.now(), releaseAt: sentence ? Date.now() + sentence : null, away: false,
-      roleIds: temp.restore };
+      roleIds: temp.restore, where: where || null };
     s.active[userId] = rec;
     try {
       await applyJail(member, rec);
@@ -391,11 +581,11 @@ async function jail(guild, moderator, userId, reason, notes, time) {
     const ch = guild.channels.cache.get(cfg.channelId);
     const staff = cfg.staffRoleIds.map(id => `<@&${id}>`).join(' ');
     const pub = cfg.publicViewingRoleId ? `<@&${cfg.publicViewingRoleId}>` : '';
-    await ch?.send({ content: `${staff} ${pub} <@${userId}> has been <@&${cfg.jailedRoleId}> for ${rec.reason}${rec.releaseAt ? ` · out ${ts(rec.releaseAt)}` : ''}`,
+    await ch?.send({ content: `${staff} ${pub} <@${userId}> has been <@&${cfg.jailedRoleId}> for ${rec.reason}${rec.where ? ` (in <#${rec.where}>)` : ''}${rec.releaseAt ? ` · out ${ts(rec.releaseAt)}` : ''}`,
       allowedMentions: { roles: [...cfg.staffRoleIds, ...(cfg.publicViewingRoleId ? [cfg.publicViewingRoleId] : [])], users: [userId] } }).catch(() => {});
     const stuck = stuckRoles(member).map(r => `<@&${r.id}>`).join(' ');
     const record = priorText(guild.id, userId);
-    await staffLog(guild, `⛓️ <@${userId}> jailed by <@${moderator.id}>\n**Sentence:** ${rec.releaseAt ? `${duration(sentence)}, out ${ts(rec.releaseAt, 'f')}` : 'until released'}\n**Reason:** ${rec.reason}${rec.notes ? `\n**Notes:** ${rec.notes}` : ''}${stuck ? `\n⚠️ Couldn't remove: ${stuck}. Check these don't open other channels.` : ''}${record ? `\n\n${record}` : ''}`);
+    await staffLog(guild, `⛓️ <@${userId}> jailed by <@${moderator.id}>\n**Sentence:** ${rec.releaseAt ? `${duration(sentence)}, out ${ts(rec.releaseAt, 'f')}` : 'until released'}\n**Reason:** ${rec.reason}${rec.where ? `\n**Where:** <#${rec.where}>` : ''}${rec.notes ? `\n**Notes:** ${rec.notes}` : ''}${stuck ? `\n⚠️ Couldn't remove: ${stuck}. Check these don't open other channels.` : ''}${record ? `\n\n${record}` : ''}`);
     await refreshSticky(guild);
     return `⛓️ <@${userId}> is in jail${rec.releaseAt ? `, out ${ts(rec.releaseAt)}` : ''}.${stuck ? ` I couldn't remove ${stuck}.` : ''}${record ? `\n\n${record}` : ''}`;
   });
@@ -573,6 +763,7 @@ function dashboardMessage(guild) {
     .addFields(
       { name: 'Jail', value: cfg.channelId ? `<#${cfg.channelId}> · staff <#${cfg.staffChannelId}>` : 'not set up' },
       { name: 'Cage Match', value: cfg.cageVcId ? `<#${cfg.cageVcId}> · role <@&${cfg.cageRoleId}>` : 'not set up' },
+      { name: 'Admin-approved channels', value: cfg.adminOverrides?.length ? `${cfg.adminOverrides.map(id => `<#${id}>`).join(' ')}\n*I leave these exactly as an admin set them. Build resets them.*` : 'none' },
       { name: 'Public Viewing', value: cfg.publicViewingRoleId ? `<@&${cfg.publicViewingRoleId}> · checkpoint <#${cfg.checkpointChannelId}>` : 'not set up' },
       { name: 'Staff role', value: cfg.staffRoleIds.map(id => `<@&${id}>`).join(' ') || 'none' },
       { name: `Last 5 of ${s.history.length} (full record: /jail-record)`, value: past.slice(0, 1024) },
@@ -610,7 +801,8 @@ const commands = [
     .addUserOption(o => o.setName('who').setDescription('Who').setRequired(true))
     .addStringOption(o => o.setName('reason').setDescription('Why (they can see this)').setRequired(true).setMaxLength(300))
     .addStringOption(o => o.setName('notes').setDescription('Private staff notes').setMaxLength(300))
-    .addStringOption(o => o.setName('time').setDescription('Auto-release after: 30m, 2h, 3d, 1d12h (blank = until released)').setMaxLength(20)),
+    .addStringOption(o => o.setName('time').setDescription('Auto-release after: 30m, 2h, 3d, 1d12h (blank = until released)').setMaxLength(20))
+    .addChannelOption(o => o.setName('where').setDescription('Where it happened (channel)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildVoice, ChannelType.GuildStageVoice, ChannelType.GuildForum, ChannelType.GuildAnnouncement)),
   cmd('unjail', 'Release someone and give their roles back')
     .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true))
     .addBooleanOption(o => o.setName('dm').setDescription('DM them (default: yes)'))
@@ -620,7 +812,8 @@ const commands = [
     .addUserOption(o => o.setName('user2').setDescription('Second fighter').setRequired(true))
     .addUserOption(o => o.setName('user3').setDescription('Third fighter (optional)'))
     .addUserOption(o => o.setName('user4').setDescription('Fourth fighter (optional)'))
-    .addStringOption(o => o.setName('reason').setDescription('Why they are in the cage').setMaxLength(300)),
+    .addStringOption(o => o.setName('reason').setDescription('Why they are in the cage').setMaxLength(300))
+    .addChannelOption(o => o.setName('where').setDescription('Where it happened (channel)').addChannelTypes(ChannelType.GuildText, ChannelType.GuildVoice, ChannelType.GuildStageVoice, ChannelType.GuildForum, ChannelType.GuildAnnouncement)),
   cmd('jail-dashboard', 'Who is jailed, for how long, and history'),
   cmd('jail-record', "Look up someone's jail history")
     .addUserOption(o => o.setName('user').setDescription('Who').setRequired(true)),
@@ -658,7 +851,7 @@ async function handle(i) {
     const result = await queue(guild.id, async () => {
       const st = store(guild.id);
       st.config = { ...(st.config || {}), setupMode: draft.setupMode || 'both', staffRoleIds: draft.staffRoleIds, botRoleIds: draft.botRoleIds,
-        allowOpenSpectate: !!draft.allowOpenSpectate, deleteWelcomeOnEnd: !!draft.deleteWelcomeOnEnd };
+        allowOpenSpectate: !!draft.allowOpenSpectate, deleteWelcomeOnEnd: !!draft.deleteWelcomeOnEnd, adminOverrides: [] };
       const r = await ensure(guild);
       if (st.config.channelId) await refreshSticky(guild);
       return r;
@@ -673,7 +866,7 @@ async function handle(i) {
 
   // Cage Match buttons (We are done fighting / Move to VC / Leave the server)
   if (i.customId?.startsWith('cm:')) {
-    return cageMatch.handleInteraction(i, { client, store, save, queue, isStaff, staffLog, ensure });
+    return cageMatch.handleInteraction(i, cageCtx());
   }
 
   // The checkpoint button: anyone can join or leave Public Viewing.
@@ -694,7 +887,7 @@ async function handle(i) {
     const targets = ['user1', 'user2', 'user3', 'user4'].map(n => i.options.getUser(n)).filter(Boolean);
     await i.deferReply({ flags: EPH });
     const msg = await queue(guild.id, () => cageMatch.startMatch(guild, me, targets.map(u => u.id), i.options.getString('reason') || 'Fighting in server',
-      { client, store, save, ensure, staffLog }));
+      cageCtx(), { where: i.options.getChannel('where')?.id }));
     return i.editReply(quiet(msg));
   }
 
@@ -710,6 +903,8 @@ async function handle(i) {
   }
   if (!isStaff(me, cfg)) return i.reply(quiet('❌ Staff only.'));
 
+  if (kind === 'panel') return handlePanel(i, { guild, me, cfg, quiet, a, b });
+
   if (isCmd) {
     const name = i.commandName;
     if (name === 'jail-dashboard') return i.reply({ ...dashboardMessage(guild), flags: EPH });
@@ -718,7 +913,7 @@ async function handle(i) {
       return i.reply(quiet(`**Record for <@${user.id}>**\n${now ? `⛓️ In jail now: ${now.reason}\n` : ''}${priorText(guild.id, user.id, 15) || 'No past sentences.'}`.slice(0, 2000)));
     }
     await i.deferReply({ flags: EPH });
-    if (name === 'jail') return i.editReply(quiet(await jail(guild, me, i.options.getUser('who').id, i.options.getString('reason'), i.options.getString('notes'), i.options.getString('time'))));
+    if (name === 'jail') return i.editReply(quiet(await jail(guild, me, i.options.getUser('who').id, i.options.getString('reason'), i.options.getString('notes'), i.options.getString('time'), i.options.getChannel('where')?.id)));
     const action = name === 'unjail' ? 'unjail' : name.slice('jail-'.length);
     return i.editReply(quiet(await release(guild, me, i.options.getUser('user').id, action, {
       reason: i.options.getString('reason') || '', message: i.options.getString('message') || '',
@@ -765,6 +960,39 @@ async function handle(i) {
 // ── web dashboard ───────────────────────────────────────────────────────
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
+// ── dashboard helpers ───────────────────────────────────────────────────
+const fmtDate = ms => new Date(ms).toISOString().replace('T', ' ').slice(0, 16) + ' UTC';
+const channelName = (guild, id) => guild.channels.cache.get(id)?.name || id;
+const whereText = (guild, id) => id ? `#${esc(channelName(guild, id))}` : '';
+
+// A username, a tag, a mention or an ID -> one guild member, or a readable error.
+async function resolveMemberRef(guild, text) {
+  const t = String(text || '').trim().replace(/^@/, '');
+  if (!t) return { error: 'Type a username, or paste their ID.' };
+  const id = t.match(/^<?@?!?(\d{17,20})>?$/)?.[1];
+  if (id) {
+    const m = await guild.members.fetch(id).catch(() => null);
+    return m ? { member: m } : { error: `Nobody in the server has the ID ${id}.` };
+  }
+  const found = await guild.members.search({ query: t, limit: 6 }).catch(() => null);
+  if (!found?.size) return { error: `Nobody matches "${t}".` };
+  const low = t.toLowerCase();
+  const exact = found.filter(m => m.user.username.toLowerCase() === low || m.displayName.toLowerCase() === low || m.user.tag.toLowerCase() === low);
+  const pick = exact.size === 1 ? exact : found.size === 1 ? found : null;
+  if (!pick) return { error: `"${t}" matches several people (${[...found.values()].map(m => m.user.tag).join(', ')}). Use the exact username or their ID.` };
+  return { member: pick.first() };
+}
+
+const WHERE_TYPES = [ChannelType.GuildText, ChannelType.GuildVoice, ChannelType.GuildStageVoice, ChannelType.GuildForum, ChannelType.GuildAnnouncement];
+function channelOptions(guild) {
+  const list = [...guild.channels.cache.filter(c => WHERE_TYPES.includes(c.type)).values()].sort((a, b) => a.name.localeCompare(b.name)).slice(0, 400);
+  return `<option value="">(skip)</option>` + list.map(c => `<option value="${c.id}">${[ChannelType.GuildVoice, ChannelType.GuildStageVoice].includes(c.type) ? '🔊' : '#'} ${esc(c.name)}</option>`).join('');
+}
+// Mentions in a result message -> readable names, for the flash banner.
+const flashText = (guild, out) => String(out).replace(/<@(\d+)>/g, (_, id) => guild?.members.cache.get(id)?.user.tag || store(guild.id).history.find(h => h.userId === id)?.tag || id)
+  .replace(/<#(\d+)>/g, (_, id) => '#' + channelName(guild, id))
+  .replace(/<t:(\d+)(?::[a-zA-Z])?>/g, (_, n) => fmtDate(Number(n) * 1000)); // Discord timestamps only render inside Discord
+
 function routes(app, { renderLayout, resolveGuildId }) {
   app.get('/jail', (req, res) => {
     const gid = resolveGuildId(req); if (!gid) return res.redirect('/');
@@ -781,9 +1009,26 @@ function routes(app, { renderLayout, resolveGuildId }) {
           cfg.cageVcId && `<a href="${channelLink(gid, cfg.cageVcId)}" target="_blank">Open Cage Match VC</a>`,
           cfg.checkpointChannelId && `<a href="${channelLink(gid, cfg.checkpointChannelId)}" target="_blank">Open #public-viewing</a>`].filter(Boolean).join(' · ')}</p>
         <p>Staff role: ${staff}</p></div>`;
+      const canJail = modeOf(cfg) !== 'cage', canCage = !!cfg.setupMode && modeOf(cfg) !== 'jail';
+      if (canJail) body += `<div class="card"><div class="card-title">⛓️ Jail someone</div>
+        <form method="POST" action="/jail/new?guild=${gid}">
+          <div class="form-row"><label>Who (username or ID)</label><input type="text" name="who" required maxlength="100" placeholder="e.g. spicydragon or 123456789012345678"></div>
+          <div class="form-row"><label>What for (they can see this)</label><input type="text" name="reason" required maxlength="300"></div>
+          <div class="form-row"><label>Where did it happen?</label><select name="where">${channelOptions(guild)}</select></div>
+          <div class="form-row"><label>How long (30m, 2h, 3d, 1d12h; blank = until released)</label><input type="text" name="time" maxlength="20"></div>
+          <div class="form-row"><label>Private staff notes</label><textarea name="notes" maxlength="300"></textarea></div>
+          <button class="btn btn-danger" type="submit">Jail them</button>
+        </form></div>`;
+      if (canCage) body += `<div class="card"><div class="card-title">🥊 Start a Cage Match</div>
+        <form method="POST" action="/cagematch/new?guild=${gid}">
+          ${[1, 2, 3, 4].map(n => `<div class="form-row"><label>Fighter ${n}${n > 2 ? ' (optional)' : ''}</label><input type="text" name="who${n}" ${n < 3 ? 'required' : ''} maxlength="100" placeholder="username or ID"></div>`).join('')}
+          <div class="form-row"><label>What are they fighting about</label><input type="text" name="reason" maxlength="300"></div>
+          <div class="form-row"><label>Where did it happen?</label><select name="where">${channelOptions(guild)}</select></div>
+          <button class="btn btn-primary" type="submit">Send them to the cage</button>
+        </form></div>`;
       const cards = Object.values(s.active).map(r => `<div class="card">
         <div class="card-title">${esc(r.tag)}${r.away ? ' (left the server)' : ''}</div>
-        <p>In jail ${duration(Date.now() - r.jailedAt)} · by ${esc(r.byTag)}<br>${r.releaseAt ? `Auto-release in ${duration(r.releaseAt - Date.now())}<br>` : ''}${r.appeal?.channelId ? `<a href="${channelLink(gid, r.appeal.channelId)}" target="_blank">📜 Appeal open</a><br>` : ''}${priors(gid, r.userId).length ? `⚠️ Jailed ${priors(gid, r.userId).length} time(s) before<br>` : ''}Reason: ${esc(r.reason)}${r.notes ? `<br>Notes: ${esc(r.notes)}` : ''}</p>
+        <p><b>What:</b> ${esc(r.reason)}${r.where ? `<br><b>Where:</b> ${whereText(guild, r.where)}` : ''}<br><b>When:</b> ${fmtDate(r.jailedAt)} (${duration(Date.now() - r.jailedAt)} ago) · jailed by ${esc(r.byTag)}<br>${r.releaseAt ? `Auto-release in ${duration(r.releaseAt - Date.now())}<br>` : ''}${r.appeal?.channelId ? `<a href="${channelLink(gid, r.appeal.channelId)}" target="_blank">📜 Appeal open</a><br>` : ''}${priors(gid, r.userId).length ? `⚠️ Jailed ${priors(gid, r.userId).length} time(s) before<br>` : ''}Reason: ${esc(r.reason)}${r.notes ? `<br>Notes: ${esc(r.notes)}` : ''}</p>
         <form method="POST" action="/jail/action?guild=${gid}" style="margin-top:1rem;">
           <input type="hidden" name="userId" value="${r.userId}">
           <div class="form-row"><label>Reason for kick / ban / timeout (blank = jail reason)</label><input type="text" name="reason" maxlength="300"></div>
@@ -792,15 +1037,75 @@ function routes(app, { renderLayout, resolveGuildId }) {
           <div class="toggle" style="margin-bottom:1rem;"><input type="checkbox" name="dm" id="dm-${r.userId}" checked><label for="dm-${r.userId}">DM them</label></div>
           ${Object.entries(ACTIONS).map(([k, a]) => `<button class="btn ${k === 'ban' ? 'btn-danger' : k === 'unjail' ? 'btn-primary' : 'btn-ghost'}" name="action" value="${k}" onclick="return confirm('${a.label} this member?')">${a.label}</button>`).join(' ')}
         </form></div>`).join('');
-      const rows = s.history.slice(-5).reverse().map(h => `<tr><td>${esc(h.tag)}</td><td>${esc(h.reason)}</td><td>${esc(h.byTag)}</td><td>${duration(h.endedAt - h.jailedAt)}</td><td>${esc(h.outcome)} by ${esc(h.endedByTag)}</td><td>${new Date(h.endedAt).toISOString().slice(0, 10)}</td></tr>`).join('');
+      const rows = s.history.slice(-5).reverse().map(h => `<tr><td>${esc(h.tag)}</td><td>${esc(h.reason)}${h.where ? ` <small>(in ${whereText(guild, h.where)})</small>` : ''}</td><td>${esc(h.byTag)}</td><td>${duration(h.endedAt - h.jailedAt)}</td><td>${esc(h.outcome)} by ${esc(h.endedByTag)}</td><td>${new Date(h.endedAt).toISOString().slice(0, 10)}</td></tr>`).join('');
       body += cards || `<div class="card">Nobody is jailed.</div>`;
       const bouts = Object.values(s.cageMatches || {}).filter(m => m.status === 'active').map(m => `<div class="card"><div class="card-title">🥊 Cage Match ${esc(m.id)}</div>
-        <p>Fighters: ${m.fighterIds.map(id => esc(guild.members.cache.get(id)?.user.tag || id)).join(', ')}<br>Agreed to stop: ${m.agreedIds.length}/${m.fighterIds.length}<br>Reason: ${esc(m.reason)}</p></div>`).join('');
+        <p><b>Who:</b> ${m.fighterIds.map(id => esc(guild.members.cache.get(id)?.user.tag || id)).join(', ')}<br><b>What:</b> ${esc(m.reason)}${m.where ? `<br><b>Where:</b> ${whereText(guild, m.where)}` : ''}<br><b>When:</b> ${fmtDate(m.startedAt)} (${duration(Date.now() - m.startedAt)} ago)<br>Agreed to stop: ${m.agreedIds.length}/${m.fighterIds.length}</p>
+        <form method="POST" action="/cagematch/end?guild=${gid}" onsubmit="return confirm('End this Cage Match and give everyone their roles back?')"><input type="hidden" name="matchId" value="${esc(m.id)}"><button class="btn btn-ghost" type="submit">End match (staff release)</button></form></div>`).join('');
       body += bouts;
       body += `<div class="card" style="overflow-x:auto;"><div class="card-title">Last 5 · use /jail-record for one person</div>${rows
         ? `<table><tr><th>Who</th><th>Reason</th><th>Jailed by</th><th>Time</th><th>Outcome</th><th>Date</th></tr>${rows}</table>` : 'No past prisoners.'}</div>`;
     }
     res.send(renderLayout({ title: 'Jail', guildId: gid, currentPath: '/jail', allowedGuildIds: req.session.allowedGuildIds || [], username: esc(req.session.userTag), body }));
+  });
+
+  const back = (res, gid, out) => res.redirect(`/jail?guild=${gid}&flash=${encodeURIComponent(flashText(client.guilds.cache.get(gid), out))}`);
+
+  app.post('/jail/new', async (req, res) => {
+    const gid = resolveGuildId(req); if (!gid) return res.redirect('/');
+    const guild = client.guilds.cache.get(gid);
+    let out = '❌ Bad request.';
+    try {
+      const mod = await guild?.members.fetch(req.session.userId).catch(() => null);
+      if (mod) {
+        const { who, reason, notes, time, where } = req.body;
+        const r = await resolveMemberRef(guild, who);
+        if (r.error) out = `❌ ${r.error}`;
+        else if (!String(reason || '').trim()) out = '❌ Give a reason.';
+        else out = await jail(guild, mod, r.member.id, String(reason).trim(), String(notes || '').trim(), String(time || '').trim(), guild.channels.cache.has(where) ? where : null);
+      }
+    } catch (err) { out = `❌ ${err.message}`; }
+    back(res, gid, out);
+  });
+
+  app.post('/cagematch/new', async (req, res) => {
+    const gid = resolveGuildId(req); if (!gid) return res.redirect('/');
+    const guild = client.guilds.cache.get(gid);
+    let out = '❌ Bad request.';
+    try {
+      const mod = await guild?.members.fetch(req.session.userId).catch(() => null);
+      const cfg = store(gid).config;
+      if (!mod || !cfg) out = '❌ Not set up.';
+      else if (!isStaff(mod, cfg)) out = '❌ Staff only.';
+      else if (!cfg.setupMode || modeOf(cfg) === 'jail') out = '❌ Cage Match isn\'t set up. Run /jail-setup and pick Both or Cage Match.';
+      else {
+        const ids = [], problems = [];
+        for (const n of [1, 2, 3, 4]) {
+          const text = String(req.body[`who${n}`] || '').trim();
+          if (!text) continue;
+          const r = await resolveMemberRef(guild, text);
+          if (r.error) problems.push(r.error); else ids.push(r.member.id);
+        }
+        const where = guild.channels.cache.has(req.body.where) ? req.body.where : null;
+        if (problems.length) out = `❌ ${problems.join(' ')}`;
+        else out = await queue(gid, () => cageMatch.startMatch(guild, mod, ids, String(req.body.reason || '').trim() || 'Fighting in server', cageCtx(), { where }));
+      }
+    } catch (err) { out = `❌ ${err.message}`; }
+    back(res, gid, out);
+  });
+
+  app.post('/cagematch/end', async (req, res) => {
+    const gid = resolveGuildId(req); if (!gid) return res.redirect('/');
+    const guild = client.guilds.cache.get(gid);
+    let out = '❌ Bad request.';
+    try {
+      const mod = await guild?.members.fetch(req.session.userId).catch(() => null);
+      const cfg = store(gid).config;
+      if (!mod || !cfg || !isStaff(mod, cfg)) out = '❌ Staff only.';
+      else if (!store(gid).cageMatches?.[req.body.matchId]) out = '❌ That match is already over.';
+      else { await queue(gid, () => cageMatch.endMatch(guild, req.body.matchId, `released by staff ${mod.user.tag}`, cageCtx())); out = '🏁 Cage Match ended. Everyone has their roles back.'; }
+    } catch (err) { out = `❌ ${err.message}`; }
+    back(res, gid, out);
   });
 
   app.post('/jail/action', async (req, res) => {
@@ -867,9 +1172,22 @@ function init(c, dbGetter, extraHooks = {}) {
   });
 
   on('channelCreate', ch => ch.guild && queue(ch.guild.id, () => enforceChannel(ch)));
-  on('channelUpdate', (_, ch) => ch.guild && queue(ch.guild.id, async () => {
+  // Permission edits by an admin, the owner or another bot are accepted and left alone. Anyone else's get put back.
+  on('channelUpdate', (oldCh, ch) => ch.guild && queue(ch.guild.id, async () => {
+    const cfg = store(ch.guild.id).config;
+    if (!cfg || !overwritesChanged(oldCh, ch)) return;
+    if (!(await enforceChannel(ch, { dry: true }))) return; // nothing jail-related is wrong, so nothing to say
+    await new Promise(r => setTimeout(r, 1500)); // the audit log runs a moment behind
+    const who = await changedBy(ch);
+    if (who.kind === 'self') return;
+    if (who.kind === 'admin') {
+      cfg.adminOverrides = [...new Set([...(cfg.adminOverrides || []), ch.id])];
+      await save(ch.guild.id);
+      await staffLog(ch.guild, `ℹ️ <@${who.id}> changed permissions on <#${ch.id}>. Admin, owner and bot changes are accepted, so I'm leaving it exactly as they set it. (Pressing **Build** in \`/jail-setup\` puts everything back to default.)`);
+      return;
+    }
     const fixed = await enforceChannel(ch);
-    if (fixed === true) await staffLog(ch.guild, `🔧 Someone changed jail permissions on <#${ch.id}>. Put them back.`);
+    if (fixed === true) await staffLog(ch.guild, `🔧 Put jail permissions back on <#${ch.id}>${who.id ? ` (changed by <@${who.id}>, who isn't an admin)` : ''}.${who.kind === 'unknown' ? ' *Tip: give me **View Audit Log** and I can tell admin changes, which I accept, from everyone else\'s.*' : ''}`);
   }));
 
   on('guildMemberUpdate', (oldMember, member) => queue(member.guild.id, async () => {
@@ -877,7 +1195,7 @@ function init(c, dbGetter, extraHooks = {}) {
     if (!cfg) return;
     // Someone handed out the Cage Match role by hand: isolate them properly.
     if (cfg.cageRoleId && member.roles.cache.has(cfg.cageRoleId) && !oldMember?.roles?.cache?.has(cfg.cageRoleId)) {
-      await cageMatch.onRoleAssigned(member, { client, store, save, ensure, staffLog });
+      await cageMatch.onRoleAssigned(member, cageCtx());
     }
     if (cageMatch.isInActiveMatch(s, member.id)) return; // fighters are handled by the Cage Match, not the jail watcher
     const rec = s.active[member.id];
@@ -897,7 +1215,7 @@ function init(c, dbGetter, extraHooks = {}) {
   });
 
   on('guildMemberRemove', member => queue(member.guild.id, async () => {
-    await cageMatch.onMemberLeave(member.guild, member.id, { store, save, staffLog }); // a fighter leaving ends the match
+    await cageMatch.onMemberLeave(member.guild, member.id, cageCtx()); // a fighter leaving ends the match
     const s = store(member.guild.id), rec = s.active[member.id];
     if (!rec) return; // kick/ban through the jail removes the record first
     rec.away = true; await save(member.guild.id);
@@ -924,4 +1242,4 @@ function init(c, dbGetter, extraHooks = {}) {
   });
 }
 
-module.exports = { commands, init, load, routes, NEEDED, _test: { store, jail, release, ensure, openAppeal, denyAppeal, releaseDue, parseTime } };
+module.exports = { commands, init, load, routes, NEEDED, guard: { lockOverwritesFor, isManagedChannel, log: staffLog }, _test: { store, jail, release, ensure, openAppeal, denyAppeal, releaseDue, parseTime } };
