@@ -16,6 +16,7 @@ or the web dashboard. Node.js, discord.js, MongoDB.
 | Jail | `/jail-setup` `/jail` `/unjail` `/jail-timeout` `/jail-kick` `/jail-ban` `/jail-record` `/jail-dashboard` |
 | Cage Match and Public Viewing | `/jail-setup` (pick the mode) `/cagematch` |
 | Sync Guard | `/syncguard add` `remove` `list` `now` |
+| Server Log | `/logs setup` `status` `route` `ignore` `test` |
 | Sticky notes | `/sticky set \| edit \| remove \| list` |
 | Community pool | `/pool total \| setup \| add \| spend \| undo \| goal` |
 | Channel index | `/channel-index` `/export-channels` |
@@ -41,6 +42,7 @@ Speed Match is hibernating. See `other/speed-match/`.
    | `SESSION_SECRET` | recommended | Keeps logins across restarts |
    | `DASHBOARD_URL` | optional | Link shown in `/help` |
    | `PORT` | optional | Default 3000 |
+   | `MESSAGE_CONTENT_INTENT` | optional | Set to `true` so the server log can show what edited and deleted messages said (see Server Log) |
    | `WAIFU_IM_API_KEY` | optional | Makes `/waifu` use waifu.im by default (its newer API probably wants a key) |
    | `FLUXPOINT_API_KEY` | optional | Turns on the Fluxpoint NSFW gif source in `/waifu` |
 
@@ -117,6 +119,29 @@ and bots, admins and the owner can't be put in a match. Giving someone the **Cag
 
 `/jail-setup` options: **Open spectating** lets everyone watch the cage voice channel without the role, and **Delete welcome on end**
 removes the welcome message instead of leaving it with its buttons switched off.
+
+## Server Log
+
+A log of what happens in the server, and **who did it**: `/logs setup` (Manage Server) creates a private `#server-logs` that only staff can read (or use `/logs setup channel:#somewhere`).
+`/logs status` shows what is logged, a health check, and a menu to switch each kind on or off.
+
+| Log | What it records | On by default |
+|---|---|---|
+| Members | Joins (with a warning for brand-new accounts), leaves, nickname and avatar changes (and who changed a nickname), boosts | yes |
+| Messages | Edits (before and after), deletes (with **who deleted it**), purges (with **who ran `/purge`**, plus a text file of what was deleted), pins | yes |
+| Moderation | Bans, unbans, kicks, timeouts, prunes, members moved or disconnected from voice | yes |
+| Roles | Roles given or taken (and by whom), roles created, edited (with the permission changes spelled out) or deleted | yes |
+| Channels | Channels created, edited, deleted, and permission changes | yes |
+| Server | Server settings, emojis, stickers, invites, webhooks, integrations, bots added, events | yes |
+| AutoMod | AutoMod hits and rule changes | yes |
+| Voice | Joining, leaving and moving between voice channels | no (busy) |
+| Threads | Threads created, edited, deleted | no |
+
+- `/logs route category channel` sends one kind to its own channel (for example Moderation to `#mod-log`). `/logs ignore` skips message edits and deletes in a channel. `/logs test` sends a test line.
+- **Who did it** comes from the audit log, so the bot needs **View Audit Log**. Lines are sent in batches, and a flood of events is capped so the channel never gets spammed.
+- **Message text** needs the privileged **Message Content** intent: switch it on under *Bot* in the Discord Developer Portal, **then** add `MESSAGE_CONTENT_INTENT=true` to the `.env` file on the server and restart the bot. Do it in that order, because Discord refuses to log the bot in if the bot asks for an intent that is not switched on. Without it the log still shows who and where, just not the text.
+- Message text is only remembered while the bot is running (in memory, never saved), so a message from before a restart shows as "not cached". Edits and deletes are never missed, only their text.
+- The bot's own actions (the jail, for example) are not logged here, because they already have their own log. Tell your members the server is logged: it is good practice, and the law in some places requires it.
 
 ## Sync Guard
 

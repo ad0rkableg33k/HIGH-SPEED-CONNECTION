@@ -1242,4 +1242,4 @@ function init(c, dbGetter, extraHooks = {}) {
   });
 }
 
-module.exports = { commands, init, load, routes, NEEDED, guard: { lockOverwritesFor, isManagedChannel, log: staffLog }, _test: { store, jail, release, ensure, openAppeal, denyAppeal, releaseDue, parseTime } };
+module.exports = { commands, init, load, routes, NEEDED, guard: { lockOverwritesFor, isManagedChannel, log: staffLog, staffRoleIds: gid => store(gid).config?.staffRoleIds || [] }, _test: { store, jail, release, ensure, openAppeal, denyAppeal, releaseDue, parseTime } };

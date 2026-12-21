@@ -12,6 +12,7 @@ const stickyCommand = require('./sticky-command');
 const nekoModule = require('./neko');
 const jailModule = require('./jail');
 const permGuard = require('./permguard');
+const serverLog = require('./serverlog');
 const userInfo = require('./userinfo');
 const waifu = require('./waifu');
 
@@ -75,6 +76,9 @@ const client = new Client({
     GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
+    GatewayIntentBits.GuildModeration,           // bans + the live audit-log feed used by the server log
+    GatewayIntentBits.AutoModerationExecution,   // AutoMod hits for the server log
+    ...(process.env.MESSAGE_CONTENT_INTENT === 'true' ? [GatewayIntentBits.MessageContent] : []), // privileged: lets the server log show what messages said
     ...(process.env.PRESENCE_INTENT === 'true' ? [GatewayIntentBits.GuildPresences] : []),
   ],
 });
@@ -762,6 +766,7 @@ client.on('interactionCreate', async (interaction) => {
         const bulkable = messages.filter(m => m.createdTimestamp > twoWeeksAgo);
         const tooOld   = messages.filter(m => m.createdTimestamp <= twoWeeksAgo);
         let deleted = 0;
+        serverLog.note(interaction.guild.id, { kind: 'purge', channelId: interaction.channel.id, userId: interaction.user.id });
         if (bulkable.length >= 2) { await interaction.channel.bulkDelete(bulkable); deleted += bulkable.length; }
         else if (bulkable.length === 1) { await bulkable[0].delete(); deleted++; }
         for (const m of tooOld) { try { await m.delete(); deleted++; } catch {} }
@@ -1294,6 +1299,7 @@ const commands = [
    ...waifu.commands,
   ...jailModule.commands,
   ...permGuard.commands,
+  ...serverLog.commands,
   poolModule.command,
   stickyCommand.command,
 ].map(cmd => cmd.toJSON());
@@ -1306,6 +1312,9 @@ permGuard.init(client, () => db, {
   log: (guild, text) => jailModule.guard.log(guild, text),
   systemOverwrites: guild => jailModule.guard.lockOverwritesFor(guild),
   isManaged: (guildId, channelId) => jailModule.guard.isManagedChannel(guildId, channelId),
+});
+serverLog.init(client, () => db, {
+  staffRoleIds: guildId => jailModule.guard.staffRoleIds(guildId), // the log channel is visible to the jail's staff roles
 });
 jailModule.init(client, () => db, {
   // The button that opens this server's jail page, shown on the staff control panel.
@@ -1344,6 +1353,7 @@ client.on('interactionCreate', async (interaction) => {
           { name: '⛓️ Jail',           value: '`/jail` `/unjail` `/jail-ban` `/jail-kick` `/jail-timeout` `/jail-record` `/jail-dashboard` (staff) · `/jail-setup` (Manage Server: Jail, Cage Match or both)' },
           { name: '🥊 Cage Match',     value: '`/cagematch` (staff): lock 2 to 4 feuding members into one voice channel until they all press **We are done fighting**. Spectate from `#public-viewing` with the **Public Viewing** role.' },
           { name: '🛠️ Staff Panel',    value: 'A pinned control panel in the jail staff channel does all of the above with buttons. The web dashboard has the same forms (who, what, where, when).' },
+          { name: '📋 Server Log',     value: '`/logs setup` `status` `route` `ignore` `test` (Manage Server): who joined or left, what was edited or deleted and by whom, bans, kicks, timeouts, role and channel changes.' },
           { name: '🔁 Sync Guard',     value: '`/syncguard add` `remove` `list` `now` (Manage Server): keep a category\'s channels synced to it, automatically.' },
           { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
           { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
@@ -1594,6 +1604,7 @@ async function main() {
     loadVcPw(),     // vc passwords (config + active locks)
     jailModule.load(),
     permGuard.load(),
+    serverLog.load(),
   ]);
   console.log('[startup] All configs loaded from MongoDB');
 
