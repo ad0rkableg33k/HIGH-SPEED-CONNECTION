@@ -199,6 +199,7 @@ async function handleCameraOff(member, channel) {
       const cvc = live.channelId ? member.guild.channels.cache.get(live.channelId) : null;
       const stillIn = cvc && getEffectiveMonitoredChannelIds(guildId, member.guild).has(cvc.id);
       if (!stillIn || live.selfVideo) { warnedUsers.delete(key); return; }
+      if (await isExemptNow(member.guild, member.id)) { warnedUsers.delete(key); return; } // got an exempt role while waiting
       console.log(`[camera] warning user ${member.id} in channel ${cvc.id}`);
       await cvc.send(`<@${member.id}> 📷 Please enable your camera — you have **${warningMinutes} minute(s)** before you'll be moved out of ${cvc}.${announcementLine(guildId)}`);
       const warnTimeoutId = setTimeout(async () => {
@@ -207,7 +208,8 @@ async function handleCameraOff(member, channel) {
           const live2 = await getLiveVoice(guildId, member.id);
           const c2 = live2.channelId ? member.guild.channels.cache.get(live2.channelId) : null;
           const in2 = c2 && getEffectiveMonitoredChannelIds(guildId, member.guild).has(c2.id);
-          if (in2 && !live2.selfVideo) {
+          if (in2 && !live2.selfVideo && await isExemptNow(member.guild, member.id)) { /* exempt now: leave them be */ }
+          else if (in2 && !live2.selfVideo) {
             console.log(`[camera] removing user ${member.id} from channel ${c2.id}`);
             await member.voice.disconnect('Camera not enabled within warning period');
             await c2.send(`<@${member.id}> ❌ You were moved out for not enabling your camera. Feel free to rejoin anytime with it on!`);
@@ -219,6 +221,26 @@ async function handleCameraOff(member, channel) {
     } catch (err) { console.error('[camera] reminder error:', err.message); warnedUsers.delete(key); }
   }, graceMs);
   warnedUsers.set(key, { stage: 'grace', graceTimeoutId, channel });
+}
+
+// Is this person exempt RIGHT NOW? Asks Discord for a fresh copy of the member, so a role added a second ago counts.
+// (Before, the exempt check only ran when someone joined or toggled their camera, so a role added while a warning
+// timer was already running was ignored and they were still warned and moved out.)
+async function isExemptNow(guild, userId) {
+  const exempt = getExemptRoles(guild.id);
+  if (!exempt.length) return false;
+  const m = await guild.members.fetch({ user: userId, force: true }).catch(() => guild.members.cache.get(userId));
+  return !!m?.roles.cache.some(r => exempt.includes(r.id));
+}
+// Cancel the pending warning / removal of everyone who is exempt now. Call after the exempt list or someone's roles change.
+async function dropExemptWarnings(guild) {
+  if (!guild) return;
+  const prefix = `${guild.id}:`;
+  for (const key of [...warnedUsers.keys()]) {
+    if (!key.startsWith(prefix)) continue;
+    const userId = key.slice(prefix.length);
+    if (await isExemptNow(guild, userId)) await clearWarning(guild.id, userId, { confirm: false });
+  }
 }
 
 async function clearWarning(guildId, userId, { confirm = true } = {}) {
@@ -326,6 +348,15 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
   if (isExempt) { await clearWarning(guildId, userId, { confirm: false }); return; }
   if (!newState.selfVideo) await handleCameraOff(member, channel);
   else await clearWarning(guildId, userId, { confirm: true });
+});
+
+// Someone's roles changed (an exempt role was just given): drop their pending warning right away.
+client.on('guildMemberUpdate', async (oldM, newM) => {
+  try {
+    if (!warnedUsers.has(warnKey(newM.guild.id, newM.id))) return;
+    if (!oldM.partial && oldM.roles.cache.size === newM.roles.cache.size && oldM.roles.cache.every(r => newM.roles.cache.has(r.id))) return;
+    if (await isExemptNow(newM.guild, newM.id)) await clearWarning(newM.guild.id, newM.id, { confirm: false });
+  } catch (err) { console.error('[camera] role-change check:', err.message); }
 });
 
 // ===========================================================================
@@ -516,7 +547,7 @@ client.on('interactionCreate', async (interaction) => {
     if (id === 'camwiz:cat')   { cfg.monitoredCategoryIds = interaction.values; return saveAndShow(1); }
     if (id === 'camwiz:grace') { const n = parseInt(interaction.values[0], 10); if (Number.isInteger(n) && n >= 0 && n <= 60) cfg.graceMinutes = n; return saveAndShow(2); }
     if (id === 'camwiz:warn')  { const n = parseInt(interaction.values[0], 10); if (Number.isInteger(n) && n >= 1 && n <= 60) cfg.warningMinutes = n; return saveAndShow(2); }
-    if (id === 'camwiz:roles') { cfg.exemptRoles = interaction.values; return saveAndShow(3); }
+    if (id === 'camwiz:roles') { cfg.exemptRoles = interaction.values; dropExemptWarnings(interaction.guild).catch(() => {}); return saveAndShow(3); }
     if (id === 'camwiz:annch') { cfg.announcementChannelId = interaction.values[0] || null; return saveAndShow(4); }
     if (id === 'camwiz:annurl') {
       const modal = new ModalBuilder().setCustomId('camwiz:annurl:modal').setTitle('Camera Policy Link');
@@ -591,7 +622,7 @@ client.on('interactionCreate', async (interaction) => {
     if (id === 'setup:camera:channels:select') { ensureGuildConfig(guildId).monitoredChannels = interaction.values; await saveCameraConfig(cameraConfig); return interaction.update(buildCameraMenuMessage(guildId)); }
     if (id === 'setup:camera:announcechannel:select') { ensureGuildConfig(guildId).announcementChannelId = interaction.values[0] || null; await saveCameraConfig(cameraConfig); return interaction.update(buildCameraMenuMessage(guildId)); }
     if (id === 'setup:camera:categories:select') { ensureGuildConfig(guildId).monitoredCategoryIds = interaction.values; await saveCameraConfig(cameraConfig); return interaction.update(buildCameraCategoriesMenuMessage(guildId)); }
-    if (id === 'setup:camera:exempt:select') { ensureGuildConfig(guildId).exemptRoles = interaction.values; await saveCameraConfig(cameraConfig); return interaction.update(buildCameraMenuMessage(guildId)); }
+    if (id === 'setup:camera:exempt:select') { ensureGuildConfig(guildId).exemptRoles = interaction.values; await saveCameraConfig(cameraConfig); dropExemptWarnings(interaction.guild).catch(() => {}); return interaction.update(buildCameraMenuMessage(guildId)); }
     if (id === 'setup:camera:timing') {
       const cfg = ensureGuildConfig(guildId);
       const modal = new ModalBuilder().setCustomId('setup:camera:timing:modal').setTitle('Camera Policy Timing');
@@ -1507,6 +1538,7 @@ client.on('interactionCreate', async (interaction) => {
         const role = interaction.options.getRole('role');
         if (gc.exemptRoles.includes(role.id)) return interaction.reply({ content: `**${role.name}** is already exempt.`, flags: MessageFlags.Ephemeral });
         gc.exemptRoles.push(role.id); await saveCameraConfig(cameraConfig);
+        await dropExemptWarnings(interaction.guild).catch(() => {}); // anyone with it who is mid-warning is let off right now
         return interaction.reply(`✅ **${role.name}** is now exempt from the cameras-on policy.`);
       }
       if (sub === 'remove') {
@@ -2311,6 +2343,7 @@ ${DASH_CSS}
     const er = req.body['exemptRoles-roles'] || req.body.exemptRoles;
     cameraConfig[guildId].exemptRoles = er ? (Array.isArray(er) ? er : [er]) : [];
     await saveCameraConfig(cameraConfig);
+    dropExemptWarnings(client.guilds.cache.get(guildId)).catch(() => {});
     res.redirect(`/camera?guild=${guildId}&flash=${encodeURIComponent('✅ Exempt roles saved.')}`);
   });
 
@@ -2558,6 +2591,7 @@ ${DASH_CSS}
     } else if (step === 3) {
       const roleIds = new Set(L.roles.map(r => r.id));
       cfg.exemptRoles = wizArr(req.body.roles).filter(id => roleIds.has(id));
+      dropExemptWarnings(client.guilds.cache.get(guildId)).catch(() => {});
     } else if (step === 4) {
       const textIds = new Set(L.text.map(c => c.id));
       const chId = String(req.body.announcementChannelId || '');
