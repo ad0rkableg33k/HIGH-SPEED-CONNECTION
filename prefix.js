@@ -25,6 +25,7 @@ function init(client, { jail, fix }) {
     const match = msg.content.match(new RegExp(`^(?:!|<@!?${client.user.id}>)\\s*(help|ping|fix|jail)\\b\\s*(.*)$`, 'is'));
     if (!match) return;
     const command = match[1].toLowerCase();
+    console.log(`[text] ${msg.guild.name}: ${command} ${match[2]}`);
     const [action = '', ...rest] = match[2].trim().split(/\s+/);
     const say = content => msg.reply({ content, allowedMentions: { parse: [], repliedUser: false } })
       .catch(() => msg.author.send(content).catch(() => {}));
