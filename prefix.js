@@ -27,8 +27,12 @@ function init(client, { jail, fix }) {
     const command = match[1].toLowerCase();
     console.log(`[text] ${msg.guild.name}: ${command} ${match[2]}`);
     const [action = '', ...rest] = match[2].trim().split(/\s+/);
-    const say = content => msg.reply({ content, allowedMentions: { parse: [], repliedUser: false } })
-      .catch(() => msg.author.send(content).catch(() => {}));
+    // The leading "-" line pushes the reply down, away from the quoted message.
+    const say = text => {
+      const content = `-\n${text}`.slice(0, 2000);
+      return msg.reply({ content, allowedMentions: { parse: [], repliedUser: false } })
+        .catch(() => msg.author.send(content).catch(() => {}));
+    };
     try {
       const member = msg.member || await msg.guild.members.fetch(msg.author.id);
       if (!member.permissions.has(PermissionFlagsBits.ManageGuild)) return;
@@ -49,7 +53,7 @@ function init(client, { jail, fix }) {
       return await say(HELP);
     } catch (err) {
       console.error('[prefix]', err);
-      await say(`❌ ${err.message}`.slice(0, 1900));
+      await say(`❌ ${err.message}`);
     }
   });
 }
