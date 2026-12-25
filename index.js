@@ -1381,7 +1381,7 @@ permCheck.init(client, guild => {
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
-  await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
+  await welcome.syncGlobal(rest, client.user.id, commands);
   console.log('[startup] Slash commands registered globally.');
 }
 
@@ -1664,7 +1664,8 @@ async function main() {
 
   client.once('clientReady', async () => {
     console.log(`[startup] Logged in as ${client.user.tag}`);
-    await registerCommands();
+    // A failed registration must not stop the sweepers below from starting.
+    await registerCommands().catch(err => console.error('[startup] Slash command registration failed:', err.message));
     startVcPwSweeper();
     startTempRoleSweeper();
     userInfo.onReady().catch(err => console.error('[userinfo] onReady:', err.message));

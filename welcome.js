@@ -36,13 +36,19 @@ async function postPanel(guild) {
   return channel;
 }
 
+// Discord refuses a bulk update that would delete the Activities "Entry Point" command (type 4), so keep it.
+async function syncGlobal(rest, appId, commands) {
+  const existing = await rest.get(Routes.applicationCommands(appId));
+  return rest.put(Routes.applicationCommands(appId), { body: [...commands, ...existing.filter(c => c.type === 4)] });
+}
+
 // Re-push the global list and wipe any leftover server-only commands, which can shadow or duplicate it.
 async function fixCommands(guildId) {
   const rest = new REST({ version: '10' }).setToken(opts.token);
   const appId = client.user.id;
   const stale = await rest.get(Routes.applicationGuildCommands(appId, guildId));
   if (stale.length) await rest.put(Routes.applicationGuildCommands(appId, guildId), { body: [] });
-  const live = await rest.put(Routes.applicationCommands(appId), { body: opts.commands });
+  const live = await syncGlobal(rest, appId, opts.commands);
   return `Synced ${live.length} commands. Removed ${stale.length} leftover server-only ones. ` +
     'Restart your Discord app (Ctrl+R) to see the change.';
 }
@@ -71,4 +77,4 @@ function init(discordClient, options) {
   });
 }
 
-module.exports = { init, postPanel, fixCommands };
+module.exports = { syncGlobal, init, postPanel, fixCommands };
