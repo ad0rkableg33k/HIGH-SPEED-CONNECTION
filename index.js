@@ -2021,8 +2021,10 @@ function startWebServer() {
   }
 
   function requireAuth(req, res, next) {
-    if (req.session?.userId) return next();
-    return res.redirect('/login');
+    if (!req.session?.userId) return res.redirect('/login');
+    // Drop servers the bot has left since login. Skipped until ready, while the cache is still empty.
+    if (client.isReady()) req.session.allowedGuildIds = (req.session.allowedGuildIds || []).filter(id => client.guilds.cache.has(id));
+    return next();
   }
 
   function resolveGuildId(req) {
