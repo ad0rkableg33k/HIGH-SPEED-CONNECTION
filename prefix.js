@@ -15,6 +15,11 @@ function init(client, { jail, fix }) {
   // Shows in the VM log whether a slash command or button reaches this copy of the bot at all.
   client.on('interactionCreate', i => console.log(`[interaction] ${i.guild?.name || 'DM'}: ${i.commandName || i.customId}`));
 
+  // Straight off the gateway, before discord.js touches it.
+  client.on('raw', p => {
+    if (p.t === 'INTERACTION_CREATE') console.log(`[raw] interaction from server ${p.d.guild_id}: ${p.d.data?.name || p.d.data?.custom_id}`);
+  });
+
   client.on('messageCreate', async msg => {
     if (!msg.guild || msg.author.bot) return;
     const match = msg.content.match(new RegExp(`^(?:!|<@!?${client.user.id}>)\\s*(help|ping|fix|jail)\\b\\s*(.*)$`, 'is'));
