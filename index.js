@@ -11,6 +11,7 @@ const poolModule = require('./pool');
 const stickyCommand = require('./sticky-command');
 const nekoModule = require('./neko');
 const jailModule = require('./jail');
+const permCheck = require('./permcheck');
 const permGuard = require('./permguard');
 const serverLog = require('./serverlog');
 const userInfo = require('./userinfo');
@@ -1333,6 +1334,7 @@ const commands = [
   ...jailModule.commands,
   ...permGuard.commands,
   ...serverLog.commands,
+  ...permCheck.commands,
   poolModule.command,
   stickyCommand.command,
 ].map(cmd => cmd.toJSON());
@@ -1361,7 +1363,21 @@ jailModule.init(client, () => db, {
 });
 stickyCommand.init(client, () => stickyCache, saveSticky);
 welcome.init(client, { token: TOKEN, commands, setupMenu: buildMainMenuMessage });
-prefix.init(client, { jail: jailModule.admin, fix: welcome.fixCommands });
+prefix.init(client, { jail: jailModule.admin, fix: welcome.fixCommands, permcheck: permCheck.textReport });
+// /permcheck reads each feature's saved settings so it only checks what a server actually uses.
+permCheck.init(client, guild => {
+  const gid = guild.id;
+  return {
+    camera: cameraConfig[gid],
+    cameraChannelIds: cameraConfig[gid] ? [...getEffectiveMonitoredChannelIds(gid, guild)] : [],
+    vcPw: vcPwConfig[gid], vcPwLocks: vcPwLocks[gid],
+    sticky: stickyCache[gid],
+    temp: tempRolesCache[gid], timedRules: getTimedRules(gid),
+    jail: jailModule._test.store(gid).config, jailNeeded: jailModule.NEEDED,
+    serverLog: serverLog._test.cfgOf(gid),
+    syncTargets: permGuard._test.store(gid).targets,
+  };
+});
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
@@ -1392,6 +1408,7 @@ client.on('interactionCreate', async (interaction) => {
           { name: '🔁 Sync Guard',     value: '`/syncguard add` `remove` `list` `now` (Manage Server): keep a category\'s channels synced to it, automatically.' },
           { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
           { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
+          { name: '🩺 Permission Check', value: '`/permcheck` (Manage Server): what I am missing, and where.' },
           { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge` (skips pinned messages)' },
         ).setFooter({ text: 'HIGH-SPEED CONNECTION BOT · Made with 🖤' });
       return interaction.reply({ embeds: [embed] });
@@ -2110,6 +2127,7 @@ function startWebServer() {
       ['/', 'Overview'], ['/camera', 'Camera Policy'], ['/camera/setup/1', '✨ Camera Setup (guided)'], ['/channel-index', 'Channel Index'],
       ['/sticky', 'Sticky Posts'],
       ['/temproles', 'Temp Roles'], ['/vc-password', '🔐 VC Passwords'], ['/jail', '⛓️ Jail & Cage Match'],
+      ['/permissions', '🩺 Permissions'],
     ];
     const sidebarLinks = navItems.map(([href, label]) =>
       `<a href="${href}${guildId ? '?guild='+guildId : ''}" ${currentPath === href ? 'class="active"' : ''}>${label}</a>`
@@ -3161,6 +3179,7 @@ ${DASH_CSS}
   });
 
   jailModule.routes(app, { renderLayout, resolveGuildId });
+  permCheck.routes(app, { renderLayout, resolveGuildId });
 
   // ── tos / privacy ─────────────────────────────────────────────────────
   app.get('/tos', (req, res) => {

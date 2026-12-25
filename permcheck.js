@@ -225,4 +225,12 @@ function init(c, getSources) {
   }));
 }
 
-module.exports = { commands, init, routes, _test: { scan, report, embeds, chunk, html } };
+// Plain-text report, for `@bot permcheck`.
+async function textReport(guild) {
+  await guild.members.fetchMe({ force: true });
+  const sections = report(guild, scan(guild));
+  if (!sections.length) return '✅ I have everything I need for what is set up.';
+  return sections.map(s => [`**${s.title}**`, s.hint, ...s.lines].filter(Boolean).join('\n')).join('\n\n');
+}
+
+module.exports = { textReport, commands, init, routes, _test: { scan, report, embeds, chunk, html } };
