@@ -2022,8 +2022,9 @@ function startWebServer() {
 
   function requireAuth(req, res, next) {
     if (!req.session?.userId) return res.redirect('/login');
-    // Drop servers the bot has left since login. Skipped until ready, while the cache is still empty.
-    if (client.isReady()) req.session.allowedGuildIds = (req.session.allowedGuildIds || []).filter(id => client.guilds.cache.has(id));
+    // Re-check which servers the bot is in on every request, so kicks and invites show up without a new login.
+    // Skipped until ready, while the cache is still empty.
+    if (client.isReady()) req.session.allowedGuildIds = (req.session.adminGuildIds || req.session.allowedGuildIds || []).filter(id => client.guilds.cache.has(id));
     return next();
   }
 
@@ -2188,9 +2189,11 @@ ${DASH_CSS}
       const guildsRes = await fetch('https://discord.com/api/users/@me/guilds', { headers: { Authorization: `Bearer ${tokenData.access_token}` } });
       const guilds = await guildsRes.json();
       const ADMIN = 0x8;
-      const allowedGuildIds = (Array.isArray(guilds) ? guilds : [])
-        .filter(g => (parseInt(g.permissions) & ADMIN) === ADMIN && client.guilds.cache.has(g.id))
+      const adminGuildIds = (Array.isArray(guilds) ? guilds : [])
+        .filter(g => (parseInt(g.permissions) & ADMIN) === ADMIN)
         .map(g => g.id);
+      const allowedGuildIds = adminGuildIds.filter(id => client.guilds.cache.has(id));
+      req.session.adminGuildIds = adminGuildIds;
       req.session.userId = user.id;
       req.session.userTag = user.username;
       req.session.allowedGuildIds = allowedGuildIds;
