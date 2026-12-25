@@ -16,6 +16,7 @@ const serverLog = require('./serverlog');
 const userInfo = require('./userinfo');
 const waifu = require('./waifu');
 const welcome = require('./welcome');
+const prefix = require('./prefix');
 
 // In your command registration array:
 // commands.push(...waifu.commands.map(c => c.toJSON()));
@@ -1360,6 +1361,7 @@ jailModule.init(client, () => db, {
 });
 stickyCommand.init(client, () => stickyCache, saveSticky);
 welcome.init(client, { token: TOKEN, commands, setupMenu: buildMainMenuMessage });
+prefix.init(client, { jail: jailModule.admin, fix: welcome.fixCommands });
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(TOKEN);

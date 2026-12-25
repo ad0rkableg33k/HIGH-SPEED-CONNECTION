@@ -957,6 +957,87 @@ async function handle(i) {
   }
 }
 
+// ── setup / reset / delete (dashboard + prefix commands) ────────────────
+// Drop a server's saved setup, so the sweep stops rebuilding it. History (with saved role IDs) is kept.
+function clearSetup(s, why) {
+  for (const rec of Object.values(s.active)) s.history.push({ ...rec, endedAt: Date.now(), outcome: why, endedById: client.user.id, endedByTag: client.user.tag, endReason: why });
+  s.config = null; s.active = {}; s.cageMatches = {};
+}
+function forget(gid) {
+  return queue(gid, async () => {
+    const s = store(gid);
+    if (!s.config) return false;
+    clearSetup(s, 'bot removed');
+    await save(gid);
+    return true;
+  });
+}
+
+async function teardown(guild) {
+  const s = store(guild.id), cfg = s.config;
+  if (!cfg) return '❌ There\'s no jail setup to delete.';
+  const appeals = Object.values(s.active).map(r => r.appeal?.channelId);
+  // Everyone gets their roles back before anything is destroyed. If that fails, stop here.
+  for (const matchId of Object.keys(s.cageMatches || {})) await cageMatch.endMatch(guild, matchId, 'jail deleted', cageCtx());
+  for (const rec of Object.values(s.active)) {
+    const member = await guild.members.fetch(rec.userId).catch(() => null);
+    if (!member) continue;
+    const restore = rec.roleIds.filter(id => { const r = guild.roles.cache.get(id); return r && !r.managed && r.editable; });
+    delete s.active[rec.userId];
+    try { await member.roles.set([...new Set([...stuckRoles(member).map(r => r.id), ...restore])], 'Jail deleted'); }
+    catch (err) { s.active[rec.userId] = rec; await save(guild.id); return `❌ Couldn't give ${rec.tag} their roles back (${err.message}). Nothing deleted.`; }
+  }
+  const channels = [...appeals, cfg.channelId, cfg.staffChannelId, cfg.checkpointChannelId, cfg.cageVcId, cfg.logChannelId, cfg.categoryId];
+  const roles = [cfg.jailedRoleId, cfg.publicViewingRoleId, cfg.cageRoleId];
+  // Forget first, or the watchers put things back while they're being deleted.
+  clearSetup(s, 'jail deleted');
+  await save(guild.id);
+
+  const failed = [];
+  for (const id of channels.filter(Boolean)) {
+    const ch = guild.channels.cache.get(id);
+    if (ch) await ch.delete('Jail deleted').catch(() => failed.push(`<#${id}>`));
+  }
+  for (const id of roles.filter(Boolean)) {
+    const role = guild.roles.cache.get(id);
+    if (role) await role.delete('Jail deleted').catch(() => failed.push(`the ${role.name} role`));
+  }
+  return failed.length
+    ? `⚠️ Jail setup forgotten, but I couldn't delete: ${failed.join(', ')}. Delete those by hand; they won't come back.`
+    : '✅ Jail deleted. It will not come back.';
+}
+
+const missingPerms = guild => NEEDED.filter(n => !guild.members.me.permissions.has(P[n]));
+
+async function build(guild, settings) {
+  const s = store(guild.id);
+  s.config = { ...(s.config || {}), ...settings, adminOverrides: [] };
+  const r = await ensure(guild);
+  if (s.config.channelId) await refreshSticky(guild);
+  await save(guild.id);
+  return r.failed.length ? `⚠️ Built, but couldn't lock: ${r.failed.slice(0, 15).join(', ')}` : '✅ Jail is set up.';
+}
+
+const admin = {
+  forget,
+  destroy: guild => queue(guild.id, () => teardown(guild)),
+  setup: (guild, staffRoleIds, setupMode = 'both') => queue(guild.id, async () => {
+    const staff = [].concat(staffRoleIds || []).filter(id => id !== guild.id && guild.roles.cache.has(id));
+    if (!staff.length) return '❌ Pick a staff role.';
+    if (missingPerms(guild).length) return `❌ My role is missing: ${missingPerms(guild).join(', ')}`;
+    return build(guild, { setupMode: ['jail', 'cage', 'both'].includes(setupMode) ? setupMode : 'both', staffRoleIds: staff });
+  }),
+  reset: guild => queue(guild.id, async () => {
+    const old = store(guild.id).config;
+    if (!old) return '❌ There\'s no jail setup to reset.';
+    if (missingPerms(guild).length) return `❌ My role is missing: ${missingPerms(guild).join(', ')}`;
+    const keep = { setupMode: modeOf(old), staffRoleIds: old.staffRoleIds || [], botRoleIds: old.botRoleIds || [],
+      allowOpenSpectate: !!old.allowOpenSpectate, deleteWelcomeOnEnd: !!old.deleteWelcomeOnEnd };
+    const result = await teardown(guild);
+    return result.startsWith('✅') ? build(guild, keep) : result;
+  }),
+};
+
 // ── web dashboard ───────────────────────────────────────────────────────
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 
@@ -1000,8 +1081,19 @@ function routes(app, { renderLayout, resolveGuildId }) {
     const s = store(gid), cfg = s.config;
     let body = `<div class="page-title">JAIL &amp; CAGE MATCH</div>`;
     if (req.query.flash) body += `<div class="flash ${String(req.query.flash).startsWith('❌') ? 'flash-err' : 'flash-ok'}">${esc(req.query.flash)}</div>`;
-    if (!guild || !cfg) body += `<div class="card">Not set up yet. Run <code>/jail-setup</code> in Discord.</div>`;
-    else {
+    if (guild) {
+      const roleOptions = [...guild.roles.cache.values()].filter(r => r.id !== gid && !r.managed).sort((a, b) => b.position - a.position)
+        .map(r => `<option value="${r.id}">${esc(r.name)}</option>`).join('');
+      const button = (action, label, style, ask) => `<form method="POST" action="/jail/admin/${action}?guild=${gid}" style="display:inline" onsubmit="return confirm('${ask}')"><button class="btn ${style}" type="submit">${label}</button></form>`;
+      body += `<div class="card"><div class="card-title">Jail Controls</div>` + (cfg
+        ? `${button('reset', '🔁 Reset Jail', 'btn-ghost', 'Release everyone, delete the jail and rebuild it?')} ${button('delete', '🗑 Delete Jail', 'btn-danger', 'Release everyone and delete the jail channels and roles?')}`
+        : `<form method="POST" action="/jail/admin/setup?guild=${gid}">
+            <div class="form-row"><label>Staff role</label><select name="role" required><option value="">Pick one</option>${roleOptions}</select></div>
+            <div class="form-row"><label>What to build</label><select name="mode"><option value="both">Jail and Cage Match</option><option value="jail">Jail only</option><option value="cage">Cage Match only</option></select></div>
+            <button class="btn btn-primary" type="submit">⛓️ Set Up Jail</button>
+          </form>`) + `</div>`;
+    }
+    if (guild && cfg) {
       const staff = (cfg.staffRoleIds || []).map(id => esc('@' + (guild.roles.cache.get(id)?.name || id))).join(', ');
       body += `<div class="card"><div class="card-title">Setup</div>
         <p>${[cfg.channelId && `<a href="${channelLink(gid, cfg.channelId)}" target="_blank">Open #jail</a>`,
@@ -1050,6 +1142,20 @@ function routes(app, { renderLayout, resolveGuildId }) {
   });
 
   const back = (res, gid, out) => res.redirect(`/jail?guild=${gid}&flash=${encodeURIComponent(flashText(client.guilds.cache.get(gid), out))}`);
+
+  app.post('/jail/admin/:action', async (req, res) => {
+    // No fallback to another server here: this deletes things.
+    const gid = req.query.guild;
+    const guild = (req.session.allowedGuildIds || []).includes(gid) && client.guilds.cache.get(gid);
+    if (!guild) return res.status(403).send('Not allowed');
+    let out = '❌ Bad request.';
+    try {
+      if (req.params.action === 'setup') out = await admin.setup(guild, req.body.role, req.body.mode);
+      else if (req.params.action === 'reset') out = await admin.reset(guild);
+      else if (req.params.action === 'delete') out = await admin.destroy(guild);
+    } catch (err) { out = `❌ ${err.message}`; }
+    back(res, gid, out);
+  });
 
   app.post('/jail/new', async (req, res) => {
     const gid = resolveGuildId(req); if (!gid) return res.redirect('/');
@@ -1171,6 +1277,10 @@ function init(c, dbGetter, extraHooks = {}) {
     setInterval(() => releaseDue().catch(err => console.error('[jail] timer:', err.message)), TIMER_MS);
   });
 
+  // Kicked means forgotten. Also on join, in case the kick happened while I was offline.
+  on('guildDelete', guild => forget(guild.id));
+  on('guildCreate', guild => forget(guild.id));
+
   on('channelCreate', ch => ch.guild && queue(ch.guild.id, () => enforceChannel(ch)));
   // Permission edits by an admin, the owner or another bot are accepted and left alone. Anyone else's get put back.
   on('channelUpdate', (oldCh, ch) => ch.guild && queue(ch.guild.id, async () => {
@@ -1242,4 +1352,4 @@ function init(c, dbGetter, extraHooks = {}) {
   });
 }
 
-module.exports = { commands, init, load, routes, NEEDED, guard: { lockOverwritesFor, isManagedChannel, log: staffLog, staffRoleIds: gid => store(gid).config?.staffRoleIds || [] }, _test: { store, jail, release, ensure, openAppeal, denyAppeal, releaseDue, parseTime } };
+module.exports = { admin, commands, init, load, routes, NEEDED, guard: { lockOverwritesFor, isManagedChannel, log: staffLog, staffRoleIds: gid => store(gid).config?.staffRoleIds || [] }, _test: { store, jail, release, ensure, openAppeal, denyAppeal, releaseDue, parseTime } };
