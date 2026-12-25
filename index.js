@@ -1363,7 +1363,7 @@ jailModule.init(client, () => db, {
 });
 stickyCommand.init(client, () => stickyCache, saveSticky);
 welcome.init(client, { token: TOKEN, commands, setupMenu: buildMainMenuMessage });
-prefix.init(client, { jail: jailModule.admin, fix: welcome.fixCommands, permcheck: permCheck.textReport });
+prefix.init(client, { jail: jailModule.admin, fix: welcome.fixCommands, permcheck: permCheck.textReport, commands });
 // /permcheck reads each feature's saved settings so it only checks what a server actually uses.
 permCheck.init(client, guild => {
   const gid = guild.id;
@@ -1395,7 +1395,7 @@ client.on('interactionCreate', async (interaction) => {
       const embed = new EmbedBuilder().setColor(0x8a2be2).setTitle('⚙️ HIGH-SPEED CONNECTION BOT — Commands')
         .setDescription(`💻 **[Open the Dashboard](${DASHBOARD_LINK})**`)
         .addFields(
-          { name: '💬 Text Commands (Manage Server)', value: 'If slash commands fail, @mention me: `help` `ping` `fix` `permcheck` · `jail setup @StaffRole` · `jail reset confirm` · `jail delete confirm`' },
+          { name: '💬 Text Commands', value: 'Every command also works as `!name` or `@mention name`, if slash commands fail. Extras: `ping` `fix` `permcheck` `jail setup/reset/delete`' },
           { name: '📋 General',        value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo`' },
          { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` (NSFW) · `/nekohelp` · `/waifu` (nekos.best, or NSFW gifs) · `/waifuhelp` (guide)' },
           { name: '#️⃣ Channel Index',  value: '`/channel-index` `/export-channels`' },
