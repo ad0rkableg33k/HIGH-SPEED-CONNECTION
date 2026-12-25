@@ -15,6 +15,7 @@ const permGuard = require('./permguard');
 const serverLog = require('./serverlog');
 const userInfo = require('./userinfo');
 const waifu = require('./waifu');
+const welcome = require('./welcome');
 
 // In your command registration array:
 // commands.push(...waifu.commands.map(c => c.toJSON()));
@@ -1358,6 +1359,7 @@ jailModule.init(client, () => db, {
   },
 });
 stickyCommand.init(client, () => stickyCache, saveSticky);
+welcome.init(client, { token: TOKEN, commands, setupMenu: buildMainMenuMessage });
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
@@ -2214,6 +2216,12 @@ ${DASH_CSS}
       <div class="page-title">OVERVIEW</div>
       <div class="page-sub">Welcome back, ${req.session.userTag}</div>
       <div class="card">
+        <div class="card-title">Bot Repair</div>
+        <p>${{ fixed: '✅ Commands synced. Restart Discord (Ctrl+R).', posted: '✅ Panel posted.', nochannel: '⚠️ No channel I can post in.', failed: '❌ That failed. Check the bot console.' }[req.query.bot] || 'Slash commands missing? Start here. Settings are not touched.'}</p>
+        <form method="POST" action="/bot/fix" style="display:inline"><input type="hidden" name="guild" value="${guildId}"><button class="btn btn-primary" type="submit">🔧 Fix Commands</button></form>
+        <form method="POST" action="/bot/panel" style="display:inline"><input type="hidden" name="guild" value="${guildId}"><button class="btn btn-primary" type="submit">📨 Post Setup Panel</button></form>
+      </div>
+      <div class="card">
         <div class="card-title">Server Stats</div>
         <table>
           <tr><td>Server</td><td><strong>${guild?.name || guildId}</strong></td></tr>
@@ -2227,6 +2235,26 @@ ${DASH_CSS}
           .join('')}
       </div>`;
     res.send(renderLayout({ title: 'Overview', guildId, currentPath: '/', allowedGuildIds, username: req.session.userTag, body }));
+  });
+
+  // ── join panel / fix commands ─────────────────────────────────────────
+  app.post('/bot/:action', async (req, res) => {
+    const guildId = req.body.guild;
+    const guild = (req.session.allowedGuildIds || []).includes(guildId) && client.guilds.cache.get(guildId);
+    if (!guild) return res.status(403).send('Not allowed');
+    let note;
+    try {
+      if (req.params.action === 'fix') note = await welcome.fixCommands(guildId);
+      else if (req.params.action === 'panel') {
+        const ch = await welcome.postPanel(guild);
+        note = ch ? 'posted' : 'nochannel';
+      } else return res.status(404).send('Not found');
+    } catch (err) {
+      console.error('[welcome] dashboard:', err);
+      note = 'failed';
+    }
+    const result = note === 'posted' || note === 'nochannel' || note === 'failed' ? note : 'fixed';
+    res.redirect(`/?guild=${guildId}&bot=${result}`);
   });
 
   // ── camera policy ─────────────────────────────────────────────────────
