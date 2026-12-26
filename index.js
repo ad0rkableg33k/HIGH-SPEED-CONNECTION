@@ -1284,6 +1284,7 @@ const commands = [
   new SlashCommandBuilder().setName('setup').setDescription('Open the HIGH-SPEED CONNECTION BOT configuration menu').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName('camera-setup').setDescription('Guided, step-by-step Camera Policy setup').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName('help').setDescription('Show all available HIGH-SPEED CONNECTION BOT commands'),
+  new SlashCommandBuilder().setName('agehelp').setDescription('Post forwardable steps for getting past the iOS 18+ server block'),
   new SlashCommandBuilder().setName('botinfo').setDescription('Show info about HIGH-SPEED CONNECTION BOT'),
   new SlashCommandBuilder().setName('serverinfo').setDescription('Show info about this server'),
   new SlashCommandBuilder().setName('channel-index').setDescription('Post a formatted index of all channels in this server')
@@ -1397,7 +1398,7 @@ client.on('interactionCreate', async (interaction) => {
         .addFields(
           { name: '🔞 Slash commands missing?', value: 'This bot is labeled 18+. Use slash commands in age-restricted channels, or the server owner can mark the whole server 18+ (members under 18 lose access). Text commands work without that.' },
           { name: '💬 Text Commands', value: 'Every command also works as `!name` or `@mention name`, if slash commands fail. Extras: `ping` `fix` `permcheck` `jail setup/reset/delete`' },
-          { name: '📋 General',        value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo`' },
+          { name: '📋 General',        value: '`/help` `/agehelp` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo`' },
          { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` (NSFW) · `/nekohelp` · `/waifu` (nekos.best, or NSFW gifs) · `/waifuhelp` (guide)' },
           { name: '#️⃣ Channel Index',  value: '`/channel-index` `/export-channels`' },
           { name: '📷 Camera Policy',  value: '`/camera-setup` (guided) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`' },
@@ -1414,6 +1415,20 @@ client.on('interactionCreate', async (interaction) => {
           { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge` (skips pinned messages)' },
         ).setFooter({ text: 'HIGH-SPEED CONNECTION BOT · Made with 🖤' });
       return interaction.reply({ embeds: [embed] });
+    }
+
+    if (interaction.commandName === 'agehelp') {
+      // A normal message, not ephemeral, so it can be forwarded.
+      return interaction.reply({ content: [
+        '**Blocked by the 18+ gate on iPhone or iPad?** You can\'t change this in the iOS app.',
+        '1. Open Discord on a computer or in a web browser',
+        '2. Click the gear (User Settings), bottom left',
+        '3. Go to **Messaging Permissions**',
+        '4. Turn on **Allow access to age-restricted servers on iOS**',
+        '5. Go back to your phone',
+        'Adults only. Still blocked? Check User Settings > Account Status for your age group.',
+        '<https://support.discord.com/hc/en-us/articles/1500005292701>',
+      ].join('\n') });
     }
 
     if (interaction.commandName === 'botinfo') {
