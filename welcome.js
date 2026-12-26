@@ -9,7 +9,6 @@ let client, opts;
 const inviteUrl = guildId =>
   `https://discord.com` +
   `&permissions=2257815204261590&integration_type=0&scope=bot+applications.commands` +
-  `&response_type=code&redirect_uri=${encodeURIComponent('https://ngrok-free.dev')}` +
   `&guild_id=${guildId}`;
 
 function panel(guildId) {
