@@ -7,14 +7,16 @@ const {
 let client, opts;
 
 const inviteUrl = guildId => {
-  const params = new URLSearchParams({
+  const url = new URL('https://discord.com');
+  url.pathname = '/oauth2/authorize';
+  url.search = new URLSearchParams({
     client_id: client.user.id,
     permissions: '2257815204261590',
     integration_type: '0',
     scope: 'bot applications.commands',
     guild_id: guildId,
-  });
-  return `https://discord.com{params.toString()}`;
+  }).toString();
+  return url.toString();
 };
 
 function panel(guildId) {
