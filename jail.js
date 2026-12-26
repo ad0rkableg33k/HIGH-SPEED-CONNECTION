@@ -1,7 +1,7 @@
 // jail.js — isolate disruptive members without kicking or banning them, plus Jail : Cage Match and Public Viewing
 const {
   SlashCommandBuilder, PermissionFlagsBits: P, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  RoleSelectMenuBuilder, StringSelectMenuBuilder, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle,
+  RoleSelectMenuBuilder, StringSelectMenuBuilder, ModalBuilder, LabelBuilder, ChannelSelectMenuBuilder, TextInputBuilder, TextInputStyle,
   ChannelType, OverwriteType, MessageFlags,
 } = require('discord.js');
 const { UserSelectMenuBuilder, AuditLogEvent } = require('discord.js');
