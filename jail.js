@@ -1,7 +1,7 @@
 // jail.js — isolate disruptive members without kicking or banning them, plus Jail : Cage Match and Public Viewing
 const {
   SlashCommandBuilder, PermissionFlagsBits: P, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  RoleSelectMenuBuilder, StringSelectMenuBuilder, ModalBuilder, TextInputBuilder, TextInputStyle,
+  RoleSelectMenuBuilder, StringSelectMenuBuilder, ModalBuilder, LabelBuilder, TextInputBuilder, TextInputStyle,
   ChannelType, OverwriteType, MessageFlags,
 } = require('discord.js');
 const { UserSelectMenuBuilder, AuditLogEvent } = require('discord.js');
@@ -452,18 +452,14 @@ function schedulePanel(guild) {
   panelTimers.set(guild.id, setTimeout(() => ensurePanel(guild).catch(err => console.error('[jail] panel:', err.message)), 2500));
 }
 
-// "#channel", "<#id>", a bare ID, or a channel name -> a channel ID (or null)
-function resolveChannelRef(guild, text) {
-  const t = String(text || '').trim();
-  if (!t) return null;
-  const id = t.match(/\d{17,20}/)?.[0];
-  if (id && guild.channels.cache.has(id)) return id;
-  const name = t.replace(/^#/, '').toLowerCase();
-  return guild.channels.cache.find(c => c.type !== ChannelType.GuildCategory && c.name.toLowerCase() === name)?.id || null;
-}
-
 const field = (id, label, { style = TextInputStyle.Short, required = false, max = 300, placeholder = '' } = {}) =>
   new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId(id).setLabel(label).setStyle(style).setRequired(required).setMaxLength(max).setPlaceholder(placeholder));
+
+// A channel dropdown inside a pop-up, so nobody has to type a channel name.
+const whereField = () => new LabelBuilder().setLabel('Where did it happen?').setChannelSelectMenuComponent(
+  new ChannelSelectMenuBuilder().setCustomId('where').setChannelTypes(...WHERE_TYPES).setPlaceholder('Pick a channel (optional)')
+    .setRequired(false).setMinValues(0).setMaxValues(1));
+const pickedWhere = i => { try { return i.fields.getSelectedChannels('where')?.first()?.id || null; } catch { return null; } };
 
 async function handlePanel(i, { guild, me, cfg, quiet, a, b }) {
   const s = store(guild.id);
@@ -480,13 +476,11 @@ async function handlePanel(i, { guild, me, cfg, quiet, a, b }) {
     return i.showModal(new ModalBuilder().setCustomId(`jail:panel:jailform:${i.values[0]}`).setTitle('Jail them').addComponents(
       field('reason', 'What for? (they can see this)', { required: true, placeholder: 'e.g. spamming the chat' }),
       field('notes', 'Private staff notes', { style: TextInputStyle.Paragraph }),
-      field('time', 'For how long?', { max: 20, placeholder: '30m, 2h, 3d, 1d12h. Blank = until released' }),
-      field('where', 'Where did it happen?', { max: 100, placeholder: '#channel name, or paste its ID' })));
+      field('time', 'For how long?', { max: 20, placeholder: '30m, 2h, 3d, 1d12h. Blank = until released' })).addLabelComponents(whereField()));
   }
   if (a === 'jailform') {
     await i.deferReply({ flags: EPH });
-    const whereText = got('where'), where = resolveChannelRef(guild, whereText);
-    if (whereText && !where) return i.editReply(quiet(`❌ I couldn't find a channel called "${whereText}". Leave it blank or paste the channel ID.`));
+    const where = pickedWhere(i);
     return i.editReply(quiet(await jail(guild, me, b, got('reason'), got('notes'), got('time'), where)));
   }
 
@@ -500,15 +494,13 @@ async function handlePanel(i, { guild, me, cfg, quiet, a, b }) {
     pending.set(token, { ids: i.values });
     setTimeout(() => pending.delete(token), 15 * 60 * 1000).unref?.();
     return i.showModal(new ModalBuilder().setCustomId(`jail:panel:cageform:${token}`).setTitle('Start a Cage Match').addComponents(
-      field('reason', 'What are they fighting about?', { required: true }),
-      field('where', 'Where did it happen?', { max: 100, placeholder: '#channel name, or paste its ID' })));
+      field('reason', 'What are they fighting about?', { required: true })).addLabelComponents(whereField()));
   }
   if (a === 'cageform') {
     const p = pending.get(b);
     if (!p) return i.reply(quiet('⌛ That took too long. Press **Start Cage Match** again.'));
     await i.deferReply({ flags: EPH });
-    const whereText = got('where'), where = resolveChannelRef(guild, whereText);
-    if (whereText && !where) return i.editReply(quiet(`❌ I couldn't find a channel called "${whereText}". Leave it blank or paste the channel ID.`));
+    const where = pickedWhere(i);
     pending.delete(b);
     return i.editReply(quiet(await queue(guild.id, () => cageMatch.startMatch(guild, me, p.ids, got('reason') || 'Fighting in server', cageCtx(), { where }))));
   }
