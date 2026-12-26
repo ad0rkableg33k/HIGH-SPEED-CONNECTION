@@ -57,6 +57,7 @@ async function dbSet(collection, value) {
   } catch (err) { console.error(`[db] set ${collection}:`, err.message); return false; }
 }
 
+require('./pushdown'); // first, so every module's messages go through it
 const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   PermissionFlagsBits, EmbedBuilder, ChannelType, ActionRowBuilder,
@@ -1426,6 +1427,8 @@ client.on('interactionCreate', async (interaction) => {
         '3. Go to **Messaging Permissions**',
         '4. Turn on **Allow access to age-restricted servers on iOS**',
         '5. Go back to your phone',
+        'On a phone browser? Copy this into the address bar. Tapping it just opens the app.',
+        '```\nhttps://www.discord.com/login\n```',
         'Adults only. Still blocked? Check User Settings > Account Status for your age group.',
         '<https://support.discord.com/hc/en-us/articles/1500005292701>',
       ].join('\n') });
@@ -1750,7 +1753,7 @@ async function repostSticky(channel, content) {
   // Remove any old sticky copies the bot posted recently (survives restarts)
   const recent = await channel.messages.fetch({ limit: 25 }).catch(() => null);
   if (recent) {
-    const old = recent.filter(m => m.author.id === client.user.id && m.content.startsWith('📌 '));
+    const old = recent.filter(m => m.author.id === client.user.id && /^(-\n)?📌 /.test(m.content));
     for (const m of old.values()) await m.delete().catch(() => {});
   }
   const sent = await channel.send({ content: `📌 ${content}` });

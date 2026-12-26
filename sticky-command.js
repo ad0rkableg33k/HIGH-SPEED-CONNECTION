@@ -30,7 +30,7 @@ async function refreshSticky(channel, content) {
   const recent = await channel.messages.fetch({ limit: 25 }).catch(() => null);
   if (recent) {
     for (const m of recent.values()) {
-      if (m.author.id === botClient.user.id && m.content.startsWith('📌 ')) {
+      if (m.author.id === botClient.user.id && /^(-\n)?📌 /.test(m.content)) {
         await m.delete().catch(() => {});
       }
     }
