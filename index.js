@@ -1395,6 +1395,7 @@ client.on('interactionCreate', async (interaction) => {
       const embed = new EmbedBuilder().setColor(0x8a2be2).setTitle('⚙️ HIGH-SPEED CONNECTION BOT — Commands')
         .setDescription(`💻 **[Open the Dashboard](${DASHBOARD_LINK})**`)
         .addFields(
+          { name: '🔞 Slash commands missing?', value: 'This bot is labeled 18+. Use slash commands in age-restricted channels, or the server owner can mark the whole server 18+ (members under 18 lose access). Text commands work without that.' },
           { name: '💬 Text Commands', value: 'Every command also works as `!name` or `@mention name`, if slash commands fail. Extras: `ping` `fix` `permcheck` `jail setup/reset/delete`' },
           { name: '📋 General',        value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo`' },
          { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` (NSFW) · `/nekohelp` · `/waifu` (nekos.best, or NSFW gifs) · `/waifuhelp` (guide)' },

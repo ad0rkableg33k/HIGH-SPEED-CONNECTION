@@ -7,6 +7,7 @@ const HELP = [
   '**Text commands.** Use `!` or @mention me. Every slash command works by name: `help`, `sticky list`, `pool total`.',
   'Options go in order, or by name (`time:2h`). Send a command with nothing after it to see what it needs.',
   '**Extras** (Manage Server): `ping` · `fix` · `permcheck` · `jail setup @StaffRole` · `jail reset confirm` · `jail delete confirm`',
+  '**Slash commands missing?** This bot is labeled 18+. Use them in age-restricted channels, or the owner can mark the whole server 18+ (members under 18 lose access).',
 ].join('\n');
 
 function init(client, { jail, fix, permcheck, commands }) {
