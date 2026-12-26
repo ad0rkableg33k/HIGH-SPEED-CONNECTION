@@ -7,7 +7,7 @@ const {
 let client, opts;
 
 const inviteUrl = guildId =>
-  `https://discord.com/oauth2/authorize?client_id=1533481401922355210` +
+  `https://discord.com` +
   `&permissions=2257815204261590&integration_type=0&scope=bot+applications.commands` +
   `&response_type=code&redirect_uri=${encodeURIComponent('https://ngrok-free.dev')}` +
   `&guild_id=${guildId}`;
