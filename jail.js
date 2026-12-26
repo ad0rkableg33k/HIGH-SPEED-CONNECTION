@@ -1,7 +1,7 @@
 // jail.js — isolate disruptive members without kicking or banning them, plus Jail : Cage Match and Public Viewing
 const {
   SlashCommandBuilder, PermissionFlagsBits: P, EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle,
-  RoleSelectMenuBuilder, StringSelectMenuBuilder, ModalBuilder, LabelBuilder, ChannelSelectMenuBuilder, TextInputBuilder, TextInputStyle,
+  RoleSelectMenuBuilder, StringSelectMenuBuilder, ModalBuilder, LabelBuilder, ChannelSelectMenuBuilder, AttachmentBuilder, TextInputBuilder, TextInputStyle,
   ChannelType, OverwriteType, MessageFlags,
 } = require('discord.js');
 const { UserSelectMenuBuilder, AuditLogEvent } = require('discord.js');
@@ -388,13 +388,34 @@ async function fetchAfter(channel, afterId) {
   }
   return out;
 }
-// Clear everything after the pinned header, but only once nobody present is still using the room.
-async function purgeIfEmpty(guild) {
+// Post a copy of the jail chat to the log channel. False if it couldn't be saved.
+async function saveChat(guild, msgs, rec) {
+  const lines = msgs.filter(m => m.author.id !== client.user.id).map(m => {
+    const files = [...(m.attachments?.values() || [])].map(a => a.name);
+    return `[${new Date(m.createdTimestamp).toISOString().slice(0, 19).replace('T', ' ')} UTC] ${m.author.tag}: ${m.cleanContent || '(no text)'}${files.length ? ` [files: ${files.join(', ')}]` : ''}`;
+  });
+  if (!lines.length) return true;
+  const cfg = store(guild.id).config;
+  const log = guild.channels.cache.get(cfg.jailLogChannelId) || guild.channels.cache.get(cfg.staffChannelId);
+  if (!log) return false;
+  await log.send({
+    content: rec ? `📄 Jail chat from <@${rec.userId}>'s stay.` : '📄 Jail chat.',
+    files: [new AttachmentBuilder(Buffer.from(lines.join('\n').slice(-7_500_000), 'utf8'), { name: `jail-chat-${Date.now()}.txt` })],
+    allowedMentions: { parse: [] },
+  });
+  return true;
+}
+// Log the chat after a release. Then clear everything under the pinned header, once nobody present is still using the room.
+async function purgeIfEmpty(guild, rec) {
   const s = store(guild.id), cfg = s.config;
-  if (Object.values(s.active).some(r => !r.away)) return false;
+  const occupied = Object.values(s.active).some(r => !r.away);
   const ch = guild.channels.cache.get(cfg.channelId); if (!ch) return false;
   try {
     const msgs = await fetchAfter(ch, cfg.headerMessageId);
+    // Cellmates still inside: copy just this person's stay. Empty cell: copy everything about to be wiped.
+    // Nothing gets deleted unless the copy was posted.
+    const copy = occupied ? msgs.filter(m => rec && m.createdTimestamp >= rec.jailedAt) : msgs;
+    if (!await saveChat(guild, copy, rec) || occupied) return false;
     const fresh = msgs.filter(m => Date.now() - m.createdTimestamp < 13 * 86400000);
     for (let i = 0; i < fresh.length; i += 100) await ch.bulkDelete(fresh.slice(i, i + 100).map(m => m.id), true);
     for (const m of msgs.filter(m => !fresh.includes(m))) await m.delete().catch(() => {});
@@ -640,7 +661,7 @@ async function release(guild, moderator, userId, action, { reason = '', message 
     s.history.push({ ...rec, endedAt: Date.now(), outcome, endedById: moderator.id, endedByTag: moderator.user.tag, endReason: reason.slice(0, 300) });
     await save(guild.id);
     await staffLog(guild, `🔓 <@${userId}> **${outcome}** ${system ? 'automatically' : `by <@${moderator.id}>`} after ${duration(Date.now() - rec.jailedAt)}${reason ? `\n**Reason:** ${reason}` : ''}${dmNote}${lost && (action === 'unjail' || action === 'timeout') ? `\n⚠️ ${lost} saved role(s) couldn't be restored.` : ''}`);
-    await purgeIfEmpty(guild);
+    await purgeIfEmpty(guild, rec);
     await refreshSticky(guild);
     return `✅ <@${userId}> ${outcome}${dmNote}.`;
   });
@@ -1328,7 +1349,7 @@ function init(c, dbGetter, extraHooks = {}) {
     await staffLog(member.guild, `🚪 <@${member.id}> left while jailed. They'll be re-jailed if they come back.`);
     closeTicket(member.guild, rec);
     await save(member.guild.id);
-    await purgeIfEmpty(member.guild);
+    await purgeIfEmpty(member.guild, rec);
     await refreshSticky(member.guild);
   }));
 
