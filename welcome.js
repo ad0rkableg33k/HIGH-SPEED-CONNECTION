@@ -6,10 +6,16 @@ const {
 
 let client, opts;
 
-const inviteUrl = guildId =>
-  `https://discord.com` +
-  `&permissions=2257815204261590&integration_type=0&scope=bot+applications.commands` +
-  `&guild_id=${guildId}`;
+const inviteUrl = guildId => {
+  const params = new URLSearchParams({
+    client_id: client.user.id,
+    permissions: '2257815204261590',
+    integration_type: '0',
+    scope: 'bot applications.commands',
+    guild_id: guildId,
+  });
+  return `https://discord.com{params.toString()}`;
+};
 
 function panel(guildId) {
   const embed = new EmbedBuilder().setColor(0x8a2be2)
