@@ -390,20 +390,50 @@ async function fetchAfter(channel, afterId) {
 }
 // Post a copy of the jail chat to the log channel. False if it couldn't be saved.
 async function saveChat(guild, msgs, rec) {
-  const lines = msgs.filter(m => m.author.id !== client.user.id).map(m => {
-    const files = [...(m.attachments?.values() || [])].map(a => a.name);
-    return `[${new Date(m.createdTimestamp).toISOString().slice(0, 19).replace('T', ' ')} UTC] ${m.author.tag}: ${m.cleanContent || '(no text)'}${files.length ? ` [files: ${files.join(', ')}]` : ''}`;
-  });
-  if (!lines.length) return true;
+  const chat = msgs.filter(m => m.author.id !== client.user.id);
+  if (!chat.length) return true;
   const cfg = store(guild.id).config;
   const log = guild.channels.cache.get(cfg.jailLogChannelId) || guild.channels.cache.get(cfg.staffChannelId);
   if (!log) return false;
-  await log.send({
-    content: rec ? `📄 Jail chat from <@${rec.userId}>'s stay.` : '📄 Jail chat.',
-    files: [new AttachmentBuilder(Buffer.from(lines.join('\n').slice(-7_500_000), 'utf8'), { name: `jail-chat-${Date.now()}.txt` })],
-    allowedMentions: { parse: [] },
-  });
+  const title = `📄 Jail chat${rec ? ` from <@${rec.userId}>'s stay` : ''}, starting <t:${Math.floor(chat[0].createdTimestamp / 1000)}:f>`;
+  const textOf = m => {
+    const files = [...(m.attachments?.values() || [])].map(a => a.name);
+    return `${m.cleanContent || (files.length ? '' : '(no text)')}${files.length ? ` [files: ${files.join(', ')}]` : ''}`.trim();
+  };
+  try {
+    await replayChat(guild, log, chat, textOf, title);
+  } catch (err) {
+    // No Manage Webhooks, most likely. A text file still beats losing the chat.
+    console.error('[jail] chat replay failed, saving a file instead:', err.message);
+    const lines = chat.map(m => `[${new Date(m.createdTimestamp).toISOString().slice(0, 19).replace('T', ' ')} UTC] ${m.author.tag}: ${textOf(m)}`);
+    await log.send({
+      content: `${title}\n⚠️ Give me **Manage Webhooks** to see this as chat messages.`,
+      files: [new AttachmentBuilder(Buffer.from(lines.join('\n').slice(-7_500_000), 'utf8'), { name: `jail-chat-${Date.now()}.txt` })],
+      allowedMentions: { parse: [] },
+    });
+  }
   return true;
+}
+// Repost the chat through a webhook, so each line shows the speaker's name and avatar.
+async function replayChat(guild, log, chat, textOf, title) {
+  const hooks = await log.fetchWebhooks();
+  const hook = hooks.find(h => h.owner?.id === client.user.id) || await log.createWebhook({ name: 'Jail Log' });
+  // Back-to-back messages from one person go out together, which is far quicker under Discord's rate limit.
+  const blocks = [];
+  for (const m of chat) {
+    for (const text of textOf(m).match(/[\s\S]{1,2000}/g) || []) {
+      const block = blocks.at(-1);
+      if (block && block.author.id === m.author.id && block.text.length + text.length < 1999) block.text += `\n${text}`;
+      else blocks.push({ author: m.author, text });
+    }
+  }
+  await log.send({ content: title, allowedMentions: { parse: [] } });
+  for (const { author, text } of blocks) {
+    // Discord refuses webhook names containing these words.
+    const name = (guild.members.cache.get(author.id)?.displayName || author.displayName || author.username || author.tag)
+      .replace(/discord|clyde/gi, '***').slice(0, 80);
+    await hook.send({ content: text, username: name, avatarURL: author.displayAvatarURL?.(), allowedMentions: { parse: [] }, verbatim: true });
+  }
 }
 // Log the chat after a release. Then clear everything under the pinned header, once nobody present is still using the room.
 async function purgeIfEmpty(guild, rec) {

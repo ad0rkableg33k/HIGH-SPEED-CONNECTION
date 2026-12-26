@@ -10,7 +10,9 @@ function pushDown(content) {
 
 const makeContent = MessagePayload.prototype.makeContent;
 MessagePayload.prototype.makeContent = function () {
-  return pushDown(makeContent.call(this));
+  const content = makeContent.call(this);
+  // verbatim: someone else's words being replayed, so leave them exactly as typed.
+  return this.options.verbatim ? content : pushDown(content);
 };
 
 module.exports = { pushDown };
