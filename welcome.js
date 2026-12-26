@@ -27,7 +27,7 @@ function panel(guildId) {
     .setDescription('Thanks for plugging me in.\n\n**Set Up** opens the config menu.\n' +
       '**Fix Commands** re-syncs slash commands if they go missing. Your settings stay put.\n\n' +
       'Both need **Manage Server**.\n\n' +
-      '🔞 This bot is labeled 18+. Slash commands only work in age-restricted channels, unless the owner marks the whole server 18+ (members under 18 lose access). Or type `!help`.');
+      '🔞 This bot is labeled 18+. Slash commands only work in age-restricted channels, unless the owner marks the whole server 18+ (members under 18 lose access). Or @mention me with `help`.');
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder().setCustomId('hsc:setup').setLabel('Set Up').setEmoji('⚙️').setStyle(ButtonStyle.Primary),
     new ButtonBuilder().setCustomId('hsc:fix').setLabel('Fix Commands').setEmoji('🔧').setStyle(ButtonStyle.Secondary),
