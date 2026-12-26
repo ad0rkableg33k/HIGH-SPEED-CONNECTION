@@ -94,7 +94,9 @@ const channelLink = (gid, cid) => `https://discord.com/channels/${gid}/${cid}`;
 const isStaff = (member, cfg) => !!member && (member.permissions.has(P.Administrator) || !!cfg?.staffRoleIds?.some(r => member.roles.cache.has(r)));
 
 async function staffLog(guild, text) {
-  const ch = guild.channels.cache.get(store(guild.id).config?.staffChannelId);
+  const cfg = store(guild.id).config;
+  // The log has its own channel. The staff channel is the fallback if it's missing.
+  const ch = guild.channels.cache.get(cfg?.jailLogChannelId) || guild.channels.cache.get(cfg?.staffChannelId);
   if (!ch) return false;
   try {
     await ch.send({ embeds: [new EmbedBuilder().setColor(COLOR).setDescription(text.slice(0, 4000)).setTimestamp()], allowedMentions: { parse: [] } });
@@ -206,14 +208,14 @@ async function enforceChannel(channel, { dry = false } = {}) {
   if (!cfg || channel.isThread?.() || !channel.permissionOverwrites) return false;
   if (cfg.adminOverrides?.includes(channel.id)) return false; // an admin set this one up on purpose
   const guild = channel.guild, mode = modeOf(cfg);
-  const jailArea = [cfg.categoryId, cfg.channelId, cfg.staffChannelId].filter(Boolean).includes(channel.id);
+  const jailArea = [cfg.categoryId, cfg.channelId, cfg.staffChannelId, cfg.jailLogChannelId].filter(Boolean).includes(channel.id);
   const appellant = Object.values(s.active).find(r => r.appeal?.channelId === channel.id);
   try {
     let wanted = null, why = 'Jail: restoring locked permissions';
     if (cfg.cageVcId && channel.id === cfg.cageVcId) { wanted = cageMatch.cageVcOverwrites(guild, cfg, client.user.id); why = 'Cage Match: restoring VC permissions'; }
     else if (cfg.checkpointChannelId && channel.id === cfg.checkpointChannelId) { wanted = checkpointOverwrites(guild, cfg); why = 'Public Viewing: restoring checkpoint permissions'; }
     else if (appellant) wanted = ticketOverwrites(guild, cfg, appellant.userId);
-    else if (jailArea) wanted = mode === 'cage' ? staffOnlyOverwrites(guild, cfg) : jailOverwrites(guild, cfg, channel.id === cfg.staffChannelId);
+    else if (jailArea) wanted = mode === 'cage' ? staffOnlyOverwrites(guild, cfg) : jailOverwrites(guild, cfg, channel.id === cfg.staffChannelId || channel.id === cfg.jailLogChannelId);
     if (wanted) {
       const merged = mergeRequired(channel, wanted);
       if (!merged) return false;
@@ -251,7 +253,7 @@ function lockOverwritesFor(guild) {
 function isManagedChannel(guildId, channelId) {
   const s = store(guildId), cfg = s.config;
   if (!cfg) return false;
-  return [cfg.categoryId, cfg.channelId, cfg.staffChannelId, cfg.checkpointChannelId, cfg.cageVcId].includes(channelId)
+  return [cfg.categoryId, cfg.channelId, cfg.staffChannelId, cfg.jailLogChannelId, cfg.checkpointChannelId, cfg.cageVcId].includes(channelId)
     || Object.values(s.active).some(r => r.appeal?.channelId === channelId);
 }
 
@@ -293,6 +295,7 @@ async function ensure(guild) {
   let jailCh = null;
   if (!cageOnly) jailCh = await make('channelId', 'jail', ChannelType.GuildText, cfg.categoryId, jailOverwrites(guild, cfg, false));
   await make('staffChannelId', cageOnly ? 'cage-staff' : 'jail-staff', ChannelType.GuildText, cfg.categoryId, cageOnly ? staffOnlyOverwrites(guild, cfg) : jailOverwrites(guild, cfg, true));
+  await make('jailLogChannelId', cageOnly ? 'cage-log' : 'jail-log', ChannelType.GuildText, cfg.categoryId, cageOnly ? staffOnlyOverwrites(guild, cfg) : jailOverwrites(guild, cfg, true));
 
   if (jailCh) {
     let header = cfg.headerMessageId ? await jailCh.messages.fetch(cfg.headerMessageId).catch(() => null) : null;
@@ -753,7 +756,7 @@ function dashboardMessage(guild) {
   const past = s.history.slice(-5).reverse().map(h => `<@${h.userId}> · ${h.outcome} after ${duration(h.endedAt - h.jailedAt)} · ${h.reason}`).join('\n') || 'Clean record. For now.';
   const info = new EmbedBuilder().setColor(COLOR).setTitle('🗂️ Jail Dashboard')
     .addFields(
-      { name: 'Jail', value: cfg.channelId ? `<#${cfg.channelId}> · staff <#${cfg.staffChannelId}>` : 'not set up' },
+      { name: 'Jail', value: cfg.channelId ? `<#${cfg.channelId}> · staff <#${cfg.staffChannelId}>${cfg.jailLogChannelId ? ` · log <#${cfg.jailLogChannelId}>` : ''}` : 'not set up' },
       { name: 'Cage Match', value: cfg.cageVcId ? `<#${cfg.cageVcId}> · role <@&${cfg.cageRoleId}>` : 'not set up' },
       { name: 'Admin-approved channels', value: cfg.adminOverrides?.length ? `${cfg.adminOverrides.map(id => `<#${id}>`).join(' ')}\n*I leave these exactly as an admin set them. Build resets them.*` : 'none' },
       { name: 'Public Viewing', value: cfg.publicViewingRoleId ? `<@&${cfg.publicViewingRoleId}> · checkpoint <#${cfg.checkpointChannelId}>` : 'not set up' },
@@ -979,7 +982,7 @@ async function teardown(guild) {
     try { await member.roles.set([...new Set([...stuckRoles(member).map(r => r.id), ...restore])], 'Jail deleted'); }
     catch (err) { s.active[rec.userId] = rec; await save(guild.id); return `❌ Couldn't give ${rec.tag} their roles back (${err.message}). Nothing deleted.`; }
   }
-  const channels = [...appeals, cfg.channelId, cfg.staffChannelId, cfg.checkpointChannelId, cfg.cageVcId, cfg.logChannelId, cfg.categoryId];
+  const channels = [...appeals, cfg.channelId, cfg.staffChannelId, cfg.jailLogChannelId, cfg.checkpointChannelId, cfg.cageVcId, cfg.logChannelId, cfg.categoryId];
   const roles = [cfg.jailedRoleId, cfg.publicViewingRoleId, cfg.cageRoleId];
   // Forget first, or the watchers put things back while they're being deleted.
   clearSetup(s, 'jail deleted');
@@ -1090,6 +1093,7 @@ function routes(app, { renderLayout, resolveGuildId }) {
       body += `<div class="card"><div class="card-title">Setup</div>
         <p>${[cfg.channelId && `<a href="${channelLink(gid, cfg.channelId)}" target="_blank">Open #jail</a>`,
           cfg.staffChannelId && `<a href="${channelLink(gid, cfg.staffChannelId)}" target="_blank">Open staff channel</a>`,
+          cfg.jailLogChannelId && `<a href="${channelLink(gid, cfg.jailLogChannelId)}" target="_blank">Open jail log</a>`,
           cfg.cageVcId && `<a href="${channelLink(gid, cfg.cageVcId)}" target="_blank">Open Cage Match VC</a>`,
           cfg.checkpointChannelId && `<a href="${channelLink(gid, cfg.checkpointChannelId)}" target="_blank">Open #public-viewing</a>`].filter(Boolean).join(' · ')}</p>
         <p>Staff role: ${staff}</p></div>`;

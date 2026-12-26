@@ -89,7 +89,7 @@ function scan(guild, only = null) {
     needServer('Jail & Cage Match', s.jailNeeded || []);
     needServer('Jail (telling admin changes apart)', ['ViewAuditLog']);
     for (const id of [jail.jailedRoleId, jail.cageRoleId, jail.publicViewingRoleId]) needRole('Jail & Cage Match', id);
-    for (const id of [jail.channelId, jail.staffChannelId, jail.checkpointChannelId]) {
+    for (const id of [jail.channelId, jail.staffChannelId, jail.jailLogChannelId, jail.checkpointChannelId]) {
       needChannel('Jail & Cage Match', id, [...BASE, 'ManageChannels', 'ManageRoles', 'ManageMessages']);
     }
     needChannel('Jail & Cage Match', jail.cageVcId, ['ViewChannel', 'Connect', 'ManageChannels', 'ManageRoles', 'MoveMembers']);
