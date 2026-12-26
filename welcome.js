@@ -14,6 +14,8 @@ const inviteUrl = guildId => {
     permissions: '2257815204261590',
     integration_type: '0',
     scope: 'bot applications.commands',
+    response_type: 'code',
+    redirect_uri: 'https://squeezing-vanquish-shudder.ngrok-free.dev/auth/callback',
     guild_id: guildId,
   }).toString();
   return url.toString();
