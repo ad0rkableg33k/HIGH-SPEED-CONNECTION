@@ -74,6 +74,16 @@ const logChannelIds = cfg => new Set([cfg.channelId, ...Object.values(cfg.routes
 
 // ── delivery: batch lines per channel, never flood ──────────────────────
 const buffers = new Map(); // channelId -> { items, files, timer, dropped }
+// Put a face on the entry: the name and avatar of whoever it's about.
+function dressUp(guild, embed) {
+  const text = embed.data.description || '';
+  const id = (text.match(/\*\*(?:Author|Target|User):\*\* <@!?(\d+)>/) || text.match(/<@!?(\d+)>/))?.[1];
+  const user = id && client.users?.cache.get(id);
+  if (!user) return;
+  const avatar = user.displayAvatarURL?.();
+  embed.setAuthor({ name: (guild.members.cache.get(id)?.displayName || user.displayName || user.username).slice(0, 256), iconURL: avatar });
+  if (avatar && !embed.data.thumbnail) embed.setThumbnail(avatar);
+}
 function emit(guild, cat, embed, files = []) {
   const cfg = data.get(guild.id);
   if (!cfg || !isOn(cfg, cat)) return;
@@ -81,6 +91,7 @@ function emit(guild, cat, embed, files = []) {
   const channel = channelId && guild.channels.cache.get(channelId);
   if (!channel?.send) return;
   const c = CATS[cat];
+  dressUp(guild, embed);
   embed.setColor(c.color).setTimestamp().setFooter({ text: `${c.emoji} ${c.label}` });
   if (files.length) { channel.send({ embeds: [embed], files, allowedMentions: { parse: [] } }).catch(err => console.error('[serverlog] send:', err.message)); return; }
   let b = buffers.get(channel.id);
@@ -213,7 +224,8 @@ const contentIntent = () => !!client.options?.intents?.has?.(GatewayIntentBits.M
 const skipChannel = (cfg, channelId) => logChannelIds(cfg).has(channelId) || cfg.ignoreChannels.includes(channelId);
 const where = (guildId, channelId, messageId) => `<#${channelId}> ([jump](https://discord.com/channels/${guildId}/${channelId}/${messageId}))`;
 const NO_CONTENT = '*not available*';
-function contentField(text) { return text ? trunc(text, 1000) : NO_CONTENT; }
+// Message text is shown as a quote block, so it stands apart from the log's own words.
+function contentField(text) { return text ? trunc(text.replace(/^/gm, '> '), 1024) : NO_CONTENT; }
 
 function onRaw(pkt) {
   const d = pkt?.d;
