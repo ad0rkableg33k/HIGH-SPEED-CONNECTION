@@ -1,28 +1,15 @@
 // HIGH-SPEED CONNECTION — Discord community management bot
-// - Channel indexer, camera policy, VC passwords, temp roles, stickies, pool, neko
-// - Speed Match is hibernating: see other/speed-match/
+// - Channel indexer + camera policy + High-Speed Connection VC events
 // - OAuth2 dashboard (Discord login) — users see only their own guilds
 // - Storage: MongoDB Atlas
 
 require('dotenv').config();
+const path   = require('path');
 const crypto = require('crypto');
 const { MongoClient } = require('mongodb');
 const poolModule = require('./pool');
 const stickyCommand = require('./sticky-command');
-const nekoModule = require('./neko');
-const jailModule = require('./jail');
-const permCheck = require('./permcheck');
-const permGuard = require('./permguard');
-const serverLog = require('./serverlog');
-const userInfo = require('./userinfo');
-const waifu = require('./waifu');
-const welcome = require('./welcome');
-const prefix = require('./prefix');
 
-// In your command registration array:
-// commands.push(...waifu.commands.map(c => c.toJSON()));
-
-// After creating `client`:
 // ===========================================================================
 //  MONGODB CONNECTION
 // ===========================================================================
@@ -40,7 +27,7 @@ async function connectDB() {
 
 // ---------------------------------------------------------------------------
 //  Generic helpers — every config collection is keyed by { _id: 'data' }
-//  for single-document collections (camera, temp roles, etc.) or
+//  for single-document collections (camera, speed-match, etc.) or
 //  { _id: guildId } for per-guild sub-documents inside a shared collection.
 //  We use simple upsert so there is no "create first" step needed.
 // ---------------------------------------------------------------------------
@@ -57,7 +44,6 @@ async function dbSet(collection, value) {
   } catch (err) { console.error(`[db] set ${collection}:`, err.message); return false; }
 }
 
-require('./pushdown'); // first, so every module's messages go through it
 const {
   Client, GatewayIntentBits, REST, Routes, SlashCommandBuilder,
   PermissionFlagsBits, EmbedBuilder, ChannelType, ActionRowBuilder,
@@ -69,24 +55,14 @@ const TOKEN    = process.env.DISCORD_TOKEN;
 const GUILD_ID = process.env.GUILD_ID;
 if (!TOKEN || !GUILD_ID) { console.error('Missing DISCORD_TOKEN or GUILD_ID'); process.exit(1); }
 
-// Public dashboard link shown in /help. A localhost DASHBOARD_URL is useless in Discord.
-const DASHBOARD_LINK = /^https?:\/\/(?!localhost|127\.)/.test(process.env.DASHBOARD_URL || '')
-  ? process.env.DASHBOARD_URL
-  : 'https://squeezing-vanquish-shudder.ngrok-free.dev';
-
 const client = new Client({
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildVoiceStates,
     GatewayIntentBits.GuildMembers,
     GatewayIntentBits.GuildMessages,
-    GatewayIntentBits.GuildModeration,           // bans + the live audit-log feed used by the server log
-    GatewayIntentBits.AutoModerationExecution,   // AutoMod hits for the server log
-    ...(process.env.MESSAGE_CONTENT_INTENT === 'true' ? [GatewayIntentBits.MessageContent] : []), // privileged: lets the server log show what messages said
-    ...(process.env.PRESENCE_INTENT === 'true' ? [GatewayIntentBits.GuildPresences] : []),
   ],
 });
-userInfo.init(client, () => db);
 
 // ===========================================================================
 //  CAMERA POLICY CONFIG  (in-memory cache + MongoDB persistence)
@@ -203,7 +179,6 @@ async function handleCameraOff(member, channel) {
       const cvc = live.channelId ? member.guild.channels.cache.get(live.channelId) : null;
       const stillIn = cvc && getEffectiveMonitoredChannelIds(guildId, member.guild).has(cvc.id);
       if (!stillIn || live.selfVideo) { warnedUsers.delete(key); return; }
-      if (await isExemptNow(member.guild, member.id)) { warnedUsers.delete(key); return; } // got an exempt role while waiting
       console.log(`[camera] warning user ${member.id} in channel ${cvc.id}`);
       await cvc.send(`<@${member.id}> 📷 Please enable your camera — you have **${warningMinutes} minute(s)** before you'll be moved out of ${cvc}.${announcementLine(guildId)}`);
       const warnTimeoutId = setTimeout(async () => {
@@ -212,8 +187,7 @@ async function handleCameraOff(member, channel) {
           const live2 = await getLiveVoice(guildId, member.id);
           const c2 = live2.channelId ? member.guild.channels.cache.get(live2.channelId) : null;
           const in2 = c2 && getEffectiveMonitoredChannelIds(guildId, member.guild).has(c2.id);
-          if (in2 && !live2.selfVideo && await isExemptNow(member.guild, member.id)) { /* exempt now: leave them be */ }
-          else if (in2 && !live2.selfVideo) {
+          if (in2 && !live2.selfVideo) {
             console.log(`[camera] removing user ${member.id} from channel ${c2.id}`);
             await member.voice.disconnect('Camera not enabled within warning period');
             await c2.send(`<@${member.id}> ❌ You were moved out for not enabling your camera. Feel free to rejoin anytime with it on!`);
@@ -225,26 +199,6 @@ async function handleCameraOff(member, channel) {
     } catch (err) { console.error('[camera] reminder error:', err.message); warnedUsers.delete(key); }
   }, graceMs);
   warnedUsers.set(key, { stage: 'grace', graceTimeoutId, channel });
-}
-
-// Is this person exempt RIGHT NOW? Asks Discord for a fresh copy of the member, so a role added a second ago counts.
-// (Before, the exempt check only ran when someone joined or toggled their camera, so a role added while a warning
-// timer was already running was ignored and they were still warned and moved out.)
-async function isExemptNow(guild, userId) {
-  const exempt = getExemptRoles(guild.id);
-  if (!exempt.length) return false;
-  const m = await guild.members.fetch({ user: userId, force: true }).catch(() => guild.members.cache.get(userId));
-  return !!m?.roles.cache.some(r => exempt.includes(r.id));
-}
-// Cancel the pending warning / removal of everyone who is exempt now. Call after the exempt list or someone's roles change.
-async function dropExemptWarnings(guild) {
-  if (!guild) return;
-  const prefix = `${guild.id}:`;
-  for (const key of [...warnedUsers.keys()]) {
-    if (!key.startsWith(prefix)) continue;
-    const userId = key.slice(prefix.length);
-    if (await isExemptNow(guild, userId)) await clearWarning(guild.id, userId, { confirm: false });
-  }
 }
 
 async function clearWarning(guildId, userId, { confirm = true } = {}) {
@@ -334,10 +288,493 @@ async function ensureDescriptionsLoaded(guild) {
 }
 
 // ===========================================================================
-//  VOICE STATE UPDATE — camera policy
+//  VC SHUFFLE / HIGH-SPEED CONNECTION
+// ===========================================================================
+let vcShuffleConfig = {};
+
+async function loadVcShuffleConfig() {
+  const val = await dbGet('speed_match_config');
+  vcShuffleConfig = val || {};
+}
+async function saveVcShuffleConfig(d) {
+  vcShuffleConfig = d;
+  return dbSet('speed_match_config', d);
+}
+
+function ensureVcShuffleGuildConfig(guildId) {
+  if (!vcShuffleConfig[guildId]) {
+    vcShuffleConfig[guildId] = {
+      enabled: false, lobbyChannelIds: [], categoryId: null,
+      minGroupSize: 1, maxGroupSize: 1,
+      minIntervalMinutes: 3, maxIntervalMinutes: 3,
+      announcementChannelId: null, createdChannelIds: [],
+      participantRoleId: null, staffRoleIds: [], botRoleId: null,
+      warningSeconds: 30,
+      eventCategoryId: null, matchupsChannelId: null,
+      staffPanelChannelId: null, infoChannelId: null, staffPanelMessageId: null,
+      cloudRoomIds: [],
+      connectionMode: 'standard',
+      pairingPools: [],
+      holdingChannelId: null,
+    };
+    saveVcShuffleConfig(vcShuffleConfig);
+  }
+  const c = vcShuffleConfig[guildId];
+  if (!c.announcementChannelId) c.announcementChannelId = null;
+  if (!c.createdChannelIds) c.createdChannelIds = [];
+  if (c.participantRoleId === undefined) c.participantRoleId = null;
+  if (!c.staffRoleIds) c.staffRoleIds = [];
+  if (c.botRoleId === undefined) c.botRoleId = null;
+  if (c.warningSeconds === undefined) c.warningSeconds = 30;
+  if (c.eventCategoryId === undefined) c.eventCategoryId = null;
+  if (c.matchupsChannelId === undefined) c.matchupsChannelId = null;
+  if (c.staffPanelChannelId === undefined) c.staffPanelChannelId = null;
+  if (c.infoChannelId === undefined) c.infoChannelId = null;
+  if (c.staffPanelMessageId === undefined) c.staffPanelMessageId = null;
+  if (!c.cloudRoomIds) c.cloudRoomIds = [];
+  c.cloudRoomIds = [...new Set(c.cloudRoomIds)];
+  if (!c.connectionMode) c.connectionMode = 'standard';
+  if (!c.pairingPools) c.pairingPools = [];
+  if (c.holdingChannelId === undefined) c.holdingChannelId = null;
+  return c;
+}
+
+// In-memory session state per guild
+const shuffleState = new Map();
+const roomButtonMessages = new Map();
+
+const BELL_MESSAGES = [
+  '🔔 **Time\'s up!** The bell rings — moving everyone to fresh connections...',
+  '🔔 **Ding ding!** Round over — rotating to new conversations...',
+  '🔔 **Bell\'s ringing!** Hope it was good. Shuffling you into something new...',
+  '🔔 **Connection complete.** Time to meet someone new — rotating now...',
+  '🔔 **Round over!** Wrapping up and moving on — see you on the flip side...',
+];
+
+function shuffleArray(arr) {
+  const a = [...arr];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+function pairKey(a, b) { return a < b ? `${a}:${b}` : `${b}:${a}`; }
+
+function speedMatchPair(members, groupSize, pairHistory, skipHistory) {
+  const combined = new Set([...pairHistory, ...skipHistory]);
+  if (groupSize >= 2) return splitIntoGroups(members, groupSize, groupSize);
+  const pool = shuffleArray(members);
+  const paired = new Set(); const groups = [];
+  for (let i = 0; i < pool.length; i++) {
+    if (paired.has(pool[i].id)) continue;
+    let partner = null;
+    for (let j = i + 1; j < pool.length; j++) {
+      if (paired.has(pool[j].id)) continue;
+      if (!combined.has(pairKey(pool[i].id, pool[j].id))) { partner = pool[j]; break; }
+    }
+    if (!partner) {
+      for (let j = i + 1; j < pool.length; j++) {
+        if (!paired.has(pool[j].id) && !skipHistory.has(pairKey(pool[i].id, pool[j].id))) { partner = pool[j]; break; }
+      }
+    }
+    if (!partner) {
+      for (let j = i + 1; j < pool.length; j++) {
+        if (!paired.has(pool[j].id)) { partner = pool[j]; break; }
+      }
+    }
+    if (partner) {
+      paired.add(pool[i].id); paired.add(partner.id);
+      groups.push([pool[i], partner]);
+    }
+  }
+  const unpaired = pool.filter(m => !paired.has(m.id));
+  if (unpaired.length && groups.length > 0) groups[groups.length - 1].push(...unpaired);
+  else if (unpaired.length) groups.push(unpaired);
+  return groups;
+}
+
+function roleBasedPair(members, pairingPools, pairHistory, skipHistory) {
+  const buckets = {}; const memberPool = {};
+  for (const pool of pairingPools) {
+    buckets[pool.poolName] = [];
+    for (const m of members) {
+      if (pool.roleIds.some(rid => m.roles.cache.has(rid))) {
+        buckets[pool.poolName].push(m); memberPool[m.id] = pool.poolName;
+      }
+    }
+  }
+  const unassigned = members.filter(m => !memberPool[m.id]);
+  const groups = []; const paired = new Set();
+  for (const pool of pairingPools) {
+    if (pool.pairWith === 'self') {
+      const poolMembers = shuffleArray(buckets[pool.poolName] || []).filter(m => !paired.has(m.id));
+      for (let i = 0; i < poolMembers.length - 1; i += 2) {
+        paired.add(poolMembers[i].id); paired.add(poolMembers[i+1].id);
+        groups.push([poolMembers[i], poolMembers[i+1]]);
+      }
+      const leftover = poolMembers.filter(m => !paired.has(m.id));
+      if (leftover.length && groups.length > 0) groups[groups.length - 1].push(...leftover);
+    } else if (pool.pairWith === 'other' && pool.otherPoolName) {
+      const aPool = shuffleArray((buckets[pool.poolName] || []).filter(m => !paired.has(m.id)));
+      const bPool = shuffleArray((buckets[pool.otherPoolName] || []).filter(m => !paired.has(m.id)));
+      const minLen = Math.min(aPool.length, bPool.length);
+      for (let i = 0; i < minLen; i++) {
+        paired.add(aPool[i].id); paired.add(bPool[i].id); groups.push([aPool[i], bPool[i]]);
+      }
+    }
+  }
+  const remaining = [...unassigned, ...members.filter(m => !paired.has(m.id))];
+  if (remaining.length >= 2) groups.push(...speedMatchPair(remaining, 1, pairHistory, skipHistory));
+  else if (remaining.length === 1 && groups.length > 0) groups[groups.length - 1].push(remaining[0]);
+  return groups;
+}
+
+function splitIntoGroups(members, minSize, maxSize) {
+  const shuffled = shuffleArray(members); const groups = []; let i = 0;
+  while (i < shuffled.length) {
+    const remaining = shuffled.length - i;
+    if (remaining <= maxSize) { groups.push(shuffled.slice(i)); break; }
+    const size = Math.floor(Math.random() * (maxSize - minSize + 1)) + minSize;
+    groups.push(shuffled.slice(i, i + size)); i += size;
+  }
+  return groups;
+}
+
+function recordPairs(group, pairHistory) {
+  for (let i = 0; i < group.length; i++)
+    for (let j = i + 1; j < group.length; j++)
+      pairHistory.add(pairKey(group[i].id, group[j].id));
+}
+
+async function cleanupShuffleChannels(guild, cfg) {
+  const toDelete = [...cfg.createdChannelIds];
+  cfg.createdChannelIds = []; await saveVcShuffleConfig(vcShuffleConfig);
+  for (const id of toDelete) {
+    try { const ch = guild.channels.cache.get(id); if (ch) await ch.delete('Speed Match session ended'); }
+    catch (err) { console.error(`[speed-match] delete temp channel ${id}:`, err.message); }
+  }
+}
+
+async function moveEveryoneToLobby(guild, cfg) {
+  if (!cfg.lobbyChannelIds.length) return;
+  const lobby = guild.channels.cache.get(cfg.lobbyChannelIds[0]);
+  if (!lobby) return;
+  for (const channelId of cfg.createdChannelIds) {
+    const ch = guild.channels.cache.get(channelId);
+    if (!ch) continue;
+    for (const m of ch.members.values()) {
+      try { await m.voice.setChannel(lobby, 'Speed Match: returning to lobby'); }
+      catch (err) { console.error(`[speed-match] move to lobby:`, err.message); }
+    }
+  }
+}
+
+async function postRoomActionButtons(guild, guildId, roomCh, groupMembers) {
+  try {
+    const prevMsgId = roomButtonMessages.get(roomCh.id);
+    if (prevMsgId) {
+      try { const pm = await roomCh.messages.fetch(prevMsgId).catch(() => null); if (pm) await pm.delete(); } catch {}
+    }
+    const row = new ActionRowBuilder().addComponents(
+      new ButtonBuilder().setCustomId(`hsc:matchagain:${roomCh.id}`).setLabel('🔁 Match Again').setStyle(ButtonStyle.Success),
+      new ButtonBuilder().setCustomId(`hsc:skip:${roomCh.id}`).setLabel('⏭️ Skip').setStyle(ButtonStyle.Danger),
+    );
+    const msg = await roomCh.send({
+      content: `👋 **You've been matched!**\n🔁 **Match Again** — both must vote to be re-paired next round\n⏭️ **Skip** — moves you to holding silently; your match stays until the bell`,
+      components: [row],
+    });
+    roomButtonMessages.set(roomCh.id, msg.id);
+  } catch (err) { console.error(`[speed-match] postRoomActionButtons:`, err.message); }
+}
+
+async function runShuffleRound(guild, guildId) {
+  const cfg = ensureVcShuffleGuildConfig(guildId);
+  if (!cfg.enabled || !cfg.lobbyChannelIds.length) return;
+  const state = shuffleState.get(guildId);
+  if (!state) return;
+  if (state.warningTimeoutId) { clearTimeout(state.warningTimeoutId); state.warningTimeoutId = null; }
+  state.roundNumber = (state.roundNumber || 0) + 1;
+  const round = state.roundNumber;
+  if (!state.pairHistory)     state.pairHistory    = new Set();
+  if (!state.skipHistory)     state.skipHistory    = new Set();
+  if (!state.matchAgainVotes) state.matchAgainVotes = new Map();
+
+  const confirmedRePairs = new Set(); const matchPairs = [];
+  for (const [voterId, partnerId] of state.matchAgainVotes.entries()) {
+    if (state.matchAgainVotes.get(partnerId) === voterId && !confirmedRePairs.has(voterId)) {
+      confirmedRePairs.add(voterId); confirmedRePairs.add(partnerId);
+      matchPairs.push([voterId, partnerId]);
+    }
+  }
+  state.matchAgainVotes = new Map();
+  console.log(`[speed-match] Guild ${guildId}: round #${round}, rePairs=${matchPairs.length}`);
+
+  const cloudRoomIds = cfg.cloudRoomIds || [];
+  const allSourceIds = [...cfg.lobbyChannelIds, ...cloudRoomIds];
+  const seen = new Set(); const pool = [];
+  for (const chId of allSourceIds) {
+    const ch = guild.channels.cache.get(chId);
+    if (!ch) continue;
+    for (const m of ch.members.values()) {
+      if (m.user.bot || seen.has(m.id)) continue;
+      seen.add(m.id); pool.push(m);
+    }
+  }
+
+  const matchupTarget = cfg.matchupsChannelId || cfg.announcementChannelId;
+  const matchupCh = matchupTarget ? guild.channels.cache.get(matchupTarget) : null;
+
+  if (pool.length < 2) {
+    console.log(`[speed-match] Guild ${guildId}: only ${pool.length} member(s) — skipping round`);
+    if (matchupCh) {
+      const msg = await matchupCh.send(`⚠️ Not enough people in the lobby for Round #${round} — waiting for more to join!`).catch(() => null);
+      if (msg) setTimeout(() => msg.delete().catch(() => {}), 15000);
+    }
+    scheduleNextShuffle(guild, guildId); return;
+  }
+
+  if (cfg.participantRoleId) {
+    for (const m of pool) {
+      if (!m.roles.cache.has(cfg.participantRoleId))
+        await m.roles.add(cfg.participantRoleId, '💨 HSC: joined session').catch(() => {});
+    }
+  }
+
+  const rePairedIds = new Set(matchPairs.flat());
+  const remainingPool = pool.filter(m => !rePairedIds.has(m.id));
+
+  let groups;
+  if (cfg.connectionMode === 'role-based' && cfg.pairingPools.length > 0) {
+    groups = roleBasedPair(remainingPool, cfg.pairingPools, state.pairHistory, state.skipHistory);
+  } else {
+    groups = speedMatchPair(remainingPool, cfg.minGroupSize ?? 1, state.pairHistory, state.skipHistory);
+  }
+  for (const [aid, bid] of matchPairs) {
+    const ma = pool.find(m => m.id === aid); const mb = pool.find(m => m.id === bid);
+    if (ma && mb) groups.unshift([ma, mb]);
+  }
+  for (const group of groups) recordPairs(group, state.pairHistory);
+
+  if (round === 1 && matchupCh) {
+    for (const num of ['5️⃣', '4️⃣', '3️⃣', '2️⃣', '1️⃣']) {
+      const m = await matchupCh.send(num).catch(() => null);
+      await new Promise(r => setTimeout(r, 1000));
+      if (m) m.delete().catch(() => {});
+    }
+    const go = await matchupCh.send('💨 **GO!**').catch(() => null);
+    if (go) setTimeout(() => go.delete().catch(() => {}), 3000);
+  }
+
+  if (!cfg.cloudRoomIds) cfg.cloudRoomIds = [];
+  const activeRoomIds = [];
+  for (let i = 0; i < groups.length; i++) {
+    const existingId = cfg.cloudRoomIds[i];
+    let roomCh = existingId ? guild.channels.cache.get(existingId) : null;
+    if (!roomCh) {
+      try {
+        roomCh = await guild.channels.create({ name: `speed-match-${i + 1}`, type: ChannelType.GuildVoice, parent: cfg.categoryId || null, reason: `💨 HSC round #${round} room` });
+        cfg.cloudRoomIds[i] = roomCh.id;
+      } catch (err) { console.error(`[speed-match] create room ${i + 1}:`, err.message); continue; }
+    }
+    activeRoomIds.push(roomCh.id);
+    for (const m of groups[i])
+      await roomCh.permissionOverwrites.edit(m, { ViewChannel: true, Connect: true, Speak: true }).catch(() => {});
+    for (const m of groups[i])
+      await m.voice.setChannel(roomCh, `💨 HSC round #${round}`).catch(err => console.error(`[speed-match] move ${m.id}:`, err.message));
+    await postRoomActionButtons(guild, guildId, roomCh, groups[i]);
+  }
+
+  const lobby = guild.channels.cache.get(cfg.lobbyChannelIds[0]);
+  for (let i = groups.length; i < cfg.cloudRoomIds.length; i++) {
+    const roomCh = guild.channels.cache.get(cfg.cloudRoomIds[i]);
+    if (!roomCh) continue;
+    for (const m of roomCh.members.values()) {
+      if (m.user.bot) continue;
+      if (lobby) await m.voice.setChannel(lobby, '💨 Moved to lobby — room unused').catch(() => {});
+    }
+  }
+  cfg.createdChannelIds = activeRoomIds;
+  cfg.cloudRoomIds = activeRoomIds;
+  await saveVcShuffleConfig(vcShuffleConfig);
+
+  if (matchupCh) {
+    try {
+      const groupLines = groups.map((g, i) => {
+        const names = g.map(m => `<@${m.id}>`).join(' ↔ ');
+        const note = g.length > 2 ? ' *(trio)*' : (rePairedIds.has(g[0]?.id) ? ' *(rematched!)*' : '');
+        return `speed-match-${i + 1} — ${names}${note}`;
+      }).join('\n');
+      const allMet = pool.length > 1 && state.pairHistory.size >= (pool.length * (pool.length - 1)) / 2;
+      const embed = new EmbedBuilder().setColor(0x8a2be2)
+        .setTitle(`💨 Round #${round} Matchups`)
+        .setDescription(`**${pool.length}** people · **${groups.length}** room${groups.length !== 1 ? 's' : ''}\n\n${groupLines}${allMet ? '\n\n🎉 Everyone\'s met everyone — resetting pair history!' : ''}`)
+        .setFooter({ text: `~${cfg.minIntervalMinutes ?? 3} min per round · Use 🔁/⏭️ buttons in your room` })
+        .setTimestamp();
+      await matchupCh.send({ embeds: [embed] });
+      if (allMet) { state.pairHistory = new Set(); state.skipHistory = new Set(); }
+    } catch (err) { console.error(`[speed-match] post matchups:`, err.message); }
+  }
+  await refreshStaffPanel(guild, guildId);
+
+  const roundMs  = (cfg.minIntervalMinutes ?? 3) * 60 * 1000;
+  const warnSecs = cfg.warningSeconds ?? 30;
+  const warnMs   = Math.max(0, roundMs - warnSecs * 1000);
+  const warningTimeoutId = warnMs > 0 ? setTimeout(async () => {
+    const warnCh = matchupTarget ? guild.channels.cache.get(matchupTarget) : null;
+    if (warnCh) {
+      const wm = await warnCh.send(`⏰ **${warnSecs} seconds left!** Wrap it up — the bell rings soon! 🔔`).catch(() => null);
+      if (wm) setTimeout(() => wm.delete().catch(() => {}), Math.max(0, (warnSecs - 3) * 1000));
+    }
+  }, warnMs) : null;
+  const cur = shuffleState.get(guildId) || state;
+  cur.warningTimeoutId = warningTimeoutId;
+  shuffleState.set(guildId, cur);
+  console.log(`[speed-match] Guild ${guildId}: round #${round} — ${pool.length} people in ${groups.length} rooms`);
+}
+
+function buildStaffPanelContent(guildId) {
+  const cfg = ensureVcShuffleGuildConfig(guildId); const state = shuffleState.get(guildId);
+  const running = cfg.enabled; const round = state?.roundNumber ?? 0;
+  const pairs = state?.pairHistory?.size ?? 0;
+  const nextAt = state?.nextShuffleAt ? `<t:${Math.floor(state.nextShuffleAt / 1000)}:R>` : '—';
+  const mode = cfg.connectionMode === 'role-based' ? 'Role-Based' : ((cfg.minGroupSize ?? 1) === 1 ? '1-on-1' : `${cfg.minGroupSize}v${cfg.minGroupSize}`);
+  const embed = new EmbedBuilder().setColor(running ? 0x8a2be2 : 0x555555)
+    .setTitle('💨 Speed Match — Master Panel')
+    .setDescription('Live event controls. Use buttons below to manage the session.')
+    .addFields(
+      { name: 'Status', value: running ? '🟢 Running' : '🔴 Stopped', inline: true },
+      { name: 'Round', value: String(round), inline: true },
+      { name: 'Mode', value: mode, inline: true },
+      { name: 'Round length', value: `${cfg.minIntervalMinutes ?? 3}m`, inline: true },
+      { name: 'Next bell', value: running ? nextAt : '—', inline: true },
+      { name: 'Unique pairs', value: String(pairs), inline: true },
+    ).setFooter({ text: 'Auto-updates each round' }).setTimestamp();
+  const row = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('speedmatch:start').setLabel('▶️ Start').setStyle(ButtonStyle.Success).setDisabled(running),
+    new ButtonBuilder().setCustomId('speedmatch:bell').setLabel('🔔 Next Round').setStyle(ButtonStyle.Primary).setDisabled(!running),
+    new ButtonBuilder().setCustomId('speedmatch:stop').setLabel('⏹️ End Session').setStyle(ButtonStyle.Danger).setDisabled(!running),
+  );
+  return { embeds: [embed], components: [row] };
+}
+
+async function refreshStaffPanel(guild, guildId) {
+  const cfg = ensureVcShuffleGuildConfig(guildId);
+  if (!cfg.staffPanelChannelId) return;
+  try {
+    const ch = guild.channels.cache.get(cfg.staffPanelChannelId);
+    if (!ch) return;
+    const content = buildStaffPanelContent(guildId);
+    if (cfg.staffPanelMessageId) {
+      try { const msg = await ch.messages.fetch(cfg.staffPanelMessageId); await msg.edit(content); return; } catch {}
+    }
+    const msg = await ch.send(content);
+    cfg.staffPanelMessageId = msg.id; await saveVcShuffleConfig(vcShuffleConfig);
+  } catch (err) { console.error(`[speed-match] refreshStaffPanel:`, err.message); }
+}
+
+async function postBellMessage(guild, guildId) {
+  const cfg = ensureVcShuffleGuildConfig(guildId);
+  const target = cfg.matchupsChannelId || cfg.announcementChannelId;
+  if (!target) return;
+  try {
+    const ch = guild.channels.cache.get(target); if (!ch) return;
+    const state = shuffleState.get(guildId);
+    const msg = await ch.send(BELL_MESSAGES[(state?.roundNumber ?? 0) % BELL_MESSAGES.length]);
+    setTimeout(() => msg.delete().catch(() => {}), 10000);
+  } catch (err) { console.error(`[speed-match] postBellMessage:`, err.message); }
+}
+
+function randomIntervalMs(cfg) {
+  const min = (cfg.minIntervalMinutes ?? 3) * 60 * 1000;
+  const max = (cfg.maxIntervalMinutes ?? cfg.minIntervalMinutes ?? 3) * 60 * 1000;
+  return Math.max(min, Math.floor(Math.random() * (max - min + 1)) + min);
+}
+
+function scheduleNextShuffle(guild, guildId) {
+  const cfg = ensureVcShuffleGuildConfig(guildId); if (!cfg.enabled) return;
+  const delay = randomIntervalMs(cfg); const nextAt = Date.now() + delay;
+  const state = shuffleState.get(guildId) || {};
+  if (state.timeoutId) clearTimeout(state.timeoutId);
+  if (state.warningTimeoutId) clearTimeout(state.warningTimeoutId);
+  const timeoutId = setTimeout(async () => {
+    try { await postBellMessage(guild, guildId); await runShuffleRound(guild, guildId); }
+    catch (err) { console.error(`[speed-match] round error ${guildId}:`, err.message); }
+    const freshCfg = ensureVcShuffleGuildConfig(guildId);
+    if (freshCfg.enabled) scheduleNextShuffle(guild, guildId);
+    else shuffleState.delete(guildId);
+  }, delay);
+  shuffleState.set(guildId, { ...state, timeoutId, warningTimeoutId: null, nextShuffleAt: nextAt });
+  console.log(`[speed-match] Guild ${guildId}: next round in ${Math.round(delay / 1000)}s`);
+}
+
+async function startVcShuffle(guild, guildId, runImmediately = false) {
+  const cfg = ensureVcShuffleGuildConfig(guildId); cfg.enabled = true; await saveVcShuffleConfig(vcShuffleConfig);
+  const existing = shuffleState.get(guildId);
+  if (existing?.timeoutId) clearTimeout(existing.timeoutId);
+  if (existing?.warningTimeoutId) clearTimeout(existing.warningTimeoutId);
+  shuffleState.set(guildId, { roundNumber: 0, pairHistory: new Set(), skipHistory: new Set(), matchAgainVotes: new Map() });
+  if (runImmediately) await runShuffleRound(guild, guildId);
+  scheduleNextShuffle(guild, guildId);
+}
+
+async function stopVcShuffle(guild, guildId) {
+  const cfg = ensureVcShuffleGuildConfig(guildId); const state = shuffleState.get(guildId);
+  cfg.enabled = false; await saveVcShuffleConfig(vcShuffleConfig);
+  if (state?.timeoutId) clearTimeout(state.timeoutId);
+  if (state?.warningTimeoutId) clearTimeout(state.warningTimeoutId);
+  await moveEveryoneToLobby(guild, cfg); await cleanupShuffleChannels(guild, cfg);
+  if (cfg.participantRoleId) {
+    for (const chId of cfg.lobbyChannelIds) {
+      const ch = guild.channels.cache.get(chId); if (!ch) continue;
+      for (const m of ch.members.values()) {
+        try { if (m.roles.cache.has(cfg.participantRoleId)) await m.roles.remove(cfg.participantRoleId, '💨 HSC: session ended'); }
+        catch (err) { console.error(`[speed-match] remove participant role:`, err.message); }
+      }
+    }
+  }
+  const summaryTarget = cfg.matchupsChannelId || cfg.announcementChannelId;
+  if (summaryTarget && state?.pairHistory) {
+    try {
+      const textCh = guild.channels.cache.get(summaryTarget);
+      if (textCh) {
+        const embed = new EmbedBuilder().setColor(0x8a2be2).setTitle('💨 Speed Match — Session Over')
+          .setDescription(`That's a wrap!\n\n**Rounds completed:** ${state.roundNumber ?? 0}\n**Unique connections made:** ${state.pairHistory.size}\n\nEveryone has been returned to the lobby. Hope you made some good connections.`)
+          .setTimestamp();
+        await textCh.send({ embeds: [embed] });
+      }
+    } catch (err) { console.error(`[speed-match] session summary:`, err.message); }
+  }
+  shuffleState.delete(guildId); await refreshStaffPanel(guild, guildId);
+}
+
+// Re-arm on restart
+client.once('clientReady', () => {
+  for (const [guildId, cfg] of Object.entries(vcShuffleConfig)) {
+    if (!cfg.enabled) continue;
+    const guild = client.guilds.cache.get(guildId); if (!guild) continue;
+    console.log(`[speed-match] Resuming for guild ${guildId}`);
+    shuffleState.set(guildId, { roundNumber: 0, pairHistory: new Set(), skipHistory: new Set(), matchAgainVotes: new Map() });
+    scheduleNextShuffle(guild, guildId);
+  }
+});
+
+// ===========================================================================
+//  VOICE STATE UPDATE — camera + participant role
 // ===========================================================================
 client.on('voiceStateUpdate', async (oldState, newState) => {
   const guildId = newState.guild.id; const userId = newState.id;
+  const nowIn = !!newState.channelId;
+
+  if (nowIn && newState.member && !newState.member.user.bot) {
+    const sc = vcShuffleConfig[guildId];
+    if (sc?.enabled && sc.participantRoleId && sc.lobbyChannelIds?.includes(newState.channelId)) {
+      try {
+        if (!newState.member.roles.cache.has(sc.participantRoleId))
+          await newState.member.roles.add(sc.participantRoleId, '💨 HSC: joined lobby');
+      } catch (err) { console.error(`[speed-match] participant role assign fail:`, err.message); }
+    }
+  }
 
   if (!isCameraPolicyEnabled(guildId)) return;
   const channelId = newState.channelId;
@@ -354,15 +791,6 @@ client.on('voiceStateUpdate', async (oldState, newState) => {
   else await clearWarning(guildId, userId, { confirm: true });
 });
 
-// Someone's roles changed (an exempt role was just given): drop their pending warning right away.
-client.on('guildMemberUpdate', async (oldM, newM) => {
-  try {
-    if (!warnedUsers.has(warnKey(newM.guild.id, newM.id))) return;
-    if (!oldM.partial && oldM.roles.cache.size === newM.roles.cache.size && oldM.roles.cache.every(r => newM.roles.cache.has(r.id))) return;
-    if (await isExemptNow(newM.guild, newM.id)) await clearWarning(newM.guild.id, newM.id, { confirm: false });
-  } catch (err) { console.error('[camera] role-change check:', err.message); }
-});
-
 // ===========================================================================
 //  SETUP MENU (/setup command)
 // ===========================================================================
@@ -373,6 +801,7 @@ function buildMainMenuMessage() {
     .addOptions(
       { label: 'Camera Policy — Guided Setup', description: 'Step-by-step walkthrough (recommended)',   value: 'camerawizard', emoji: '✨' },
       { label: 'Camera Policy — Quick Edit',   description: 'Change one camera setting at a time',      value: 'camera',      emoji: '📷' },
+      { label: 'Speed Match',     description: 'Configure speed matching events',                  value: 'speedmatch',  emoji: '💨' },
       { label: 'Temp Roles',      description: 'VC presence roles and timed button roles',         value: 'temproles',   emoji: '🎭' },
       { label: 'VC Passwords',   description: 'Password-lock regular voice channels',            value: 'vcpassword',  emoji: '🔐' },
       { label: 'Sticky Notes',    description: 'Messages that re-pin at the bottom of a channel', value: 'sticky',      emoji: '📌' },
@@ -551,7 +980,7 @@ client.on('interactionCreate', async (interaction) => {
     if (id === 'camwiz:cat')   { cfg.monitoredCategoryIds = interaction.values; return saveAndShow(1); }
     if (id === 'camwiz:grace') { const n = parseInt(interaction.values[0], 10); if (Number.isInteger(n) && n >= 0 && n <= 60) cfg.graceMinutes = n; return saveAndShow(2); }
     if (id === 'camwiz:warn')  { const n = parseInt(interaction.values[0], 10); if (Number.isInteger(n) && n >= 1 && n <= 60) cfg.warningMinutes = n; return saveAndShow(2); }
-    if (id === 'camwiz:roles') { cfg.exemptRoles = interaction.values; dropExemptWarnings(interaction.guild).catch(() => {}); return saveAndShow(3); }
+    if (id === 'camwiz:roles') { cfg.exemptRoles = interaction.values; return saveAndShow(3); }
     if (id === 'camwiz:annch') { cfg.announcementChannelId = interaction.values[0] || null; return saveAndShow(4); }
     if (id === 'camwiz:annurl') {
       const modal = new ModalBuilder().setCustomId('camwiz:annurl:modal').setTitle('Camera Policy Link');
@@ -607,6 +1036,7 @@ client.on('interactionCreate', async (interaction) => {
       const v = interaction.values[0];
       if (v === 'camerawizard') return interaction.update(buildCamWizMessage(interaction.guild, 1));
       if (v === 'camera')     return interaction.update(buildCameraMenuMessage(guildId));
+      if (v === 'speedmatch') return interaction.update(buildSpeedMatchSetupMessage(guildId));
       if (v === 'temproles')  return interaction.update(buildTempRolesSetupMessage(guildId));
       if (v === 'sticky') return interaction.update(buildStickySetupMessage(guildId));
       if (v === 'vcpassword') return interaction.update(buildVcPwSetupMessage(guildId));
@@ -626,7 +1056,7 @@ client.on('interactionCreate', async (interaction) => {
     if (id === 'setup:camera:channels:select') { ensureGuildConfig(guildId).monitoredChannels = interaction.values; await saveCameraConfig(cameraConfig); return interaction.update(buildCameraMenuMessage(guildId)); }
     if (id === 'setup:camera:announcechannel:select') { ensureGuildConfig(guildId).announcementChannelId = interaction.values[0] || null; await saveCameraConfig(cameraConfig); return interaction.update(buildCameraMenuMessage(guildId)); }
     if (id === 'setup:camera:categories:select') { ensureGuildConfig(guildId).monitoredCategoryIds = interaction.values; await saveCameraConfig(cameraConfig); return interaction.update(buildCameraCategoriesMenuMessage(guildId)); }
-    if (id === 'setup:camera:exempt:select') { ensureGuildConfig(guildId).exemptRoles = interaction.values; await saveCameraConfig(cameraConfig); dropExemptWarnings(interaction.guild).catch(() => {}); return interaction.update(buildCameraMenuMessage(guildId)); }
+    if (id === 'setup:camera:exempt:select') { ensureGuildConfig(guildId).exemptRoles = interaction.values; await saveCameraConfig(cameraConfig); return interaction.update(buildCameraMenuMessage(guildId)); }
     if (id === 'setup:camera:timing') {
       const cfg = ensureGuildConfig(guildId);
       const modal = new ModalBuilder().setCustomId('setup:camera:timing:modal').setTitle('Camera Policy Timing');
@@ -650,6 +1080,36 @@ client.on('interactionCreate', async (interaction) => {
       ensureGuildConfig(guildId).announcementUrl = interaction.fields.getTextInputValue('url')?.trim() || null;
       await saveCameraConfig(cameraConfig); return interaction.update(buildCameraMenuMessage(guildId));
     }
+
+    if (id === 'setup:sm:menu') return interaction.update(buildSpeedMatchSetupMessage(guildId));
+    if (id === 'setup:sm:lobby:select') { ensureVcShuffleGuildConfig(guildId).lobbyChannelIds = interaction.values; await saveVcShuffleConfig(vcShuffleConfig); return interaction.update(buildSpeedMatchSetupMessage(guildId)); }
+    if (id === 'setup:sm:matchups:select') { ensureVcShuffleGuildConfig(guildId).matchupsChannelId = interaction.values[0] || null; await saveVcShuffleConfig(vcShuffleConfig); return interaction.update(buildSpeedMatchSetupMessage(guildId)); }
+    if (id === 'setup:sm:staffpanel:select') { const c = ensureVcShuffleGuildConfig(guildId); c.staffPanelChannelId = interaction.values[0] || null; c.staffPanelMessageId = null; await saveVcShuffleConfig(vcShuffleConfig); return interaction.update(buildSpeedMatchSetupMessage(guildId)); }
+    if (id === 'setup:sm:setinterval') {
+      const cfg = ensureVcShuffleGuildConfig(guildId);
+      const modal = new ModalBuilder().setCustomId('setup:sm:interval:modal').setTitle('Speed Match — Round Interval');
+      modal.addComponents(new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('min').setLabel('Min minutes per round').setStyle(TextInputStyle.Short).setValue(String(cfg.minIntervalMinutes ?? 3)).setRequired(true)), new ActionRowBuilder().addComponents(new TextInputBuilder().setCustomId('max').setLabel('Max minutes per round').setStyle(TextInputStyle.Short).setValue(String(cfg.maxIntervalMinutes ?? 3)).setRequired(true)));
+      return interaction.showModal(modal);
+    }
+    if (id === 'setup:sm:interval:modal') {
+      const min = parseInt(interaction.fields.getTextInputValue('min'), 10); const max = parseInt(interaction.fields.getTextInputValue('max'), 10);
+      if (!Number.isInteger(min) || !Number.isInteger(max) || min < 1 || max < min) return interaction.reply({ content: '❌ Min must be 1+ and max ≥ min.', flags: MessageFlags.Ephemeral });
+      const cfg = ensureVcShuffleGuildConfig(guildId); cfg.minIntervalMinutes = min; cfg.maxIntervalMinutes = max; await saveVcShuffleConfig(vcShuffleConfig);
+      return interaction.update(buildSpeedMatchSetupMessage(guildId));
+    }
+    if (id === 'setup:sm:start') {
+      const cfg = ensureVcShuffleGuildConfig(guildId);
+      if (!cfg.lobbyChannelIds?.length) return interaction.reply({ content: '❌ Set a lobby channel first.', flags: MessageFlags.Ephemeral });
+      await interaction.deferUpdate(); await startVcShuffle(interaction.guild, guildId, true);
+      return interaction.editReply(buildSpeedMatchSetupMessage(guildId));
+    }
+    if (id === 'setup:sm:bell') {
+      const state = shuffleState.get(guildId);
+      if (state?.warningTimeoutId) { clearTimeout(state.warningTimeoutId); state.warningTimeoutId = null; }
+      await interaction.deferUpdate(); await postBellMessage(interaction.guild, guildId); await runShuffleRound(interaction.guild, guildId); scheduleNextShuffle(interaction.guild, guildId); await refreshStaffPanel(interaction.guild, guildId);
+      return interaction.editReply(buildSpeedMatchSetupMessage(guildId));
+    }
+    if (id === 'setup:sm:stop') { await interaction.deferUpdate(); await stopVcShuffle(interaction.guild, guildId); return interaction.editReply(buildSpeedMatchSetupMessage(guildId)); }
 
     if (id === 'setup:tr:menu') return interaction.update(buildTempRolesSetupMessage(guildId));
     if (id === 'setup:tr:vcconfig') {
@@ -753,6 +1213,26 @@ client.on('interactionCreate', async (interaction) => {
   }
 });
 
+function buildSpeedMatchSetupMessage(guildId) {
+  const cfg = ensureVcShuffleGuildConfig(guildId); const state = shuffleState.get(guildId); const running = cfg.enabled;
+  const embed = new EmbedBuilder().setColor(0x2b2d31).setTitle('💨 Speed Match — Setup')
+    .setDescription(`**Status:** ${running ? '🟢 Running' : '🔴 Idle'}\n**Mode:** ${cfg.connectionMode === 'role-based' ? 'Role-Based' : (cfg.minGroupSize === 1 ? '1-on-1' : `${cfg.minGroupSize}v${cfg.minGroupSize}`)}\n**Interval:** ${cfg.minIntervalMinutes}–${cfg.maxIntervalMinutes} min\n**Lobbies:** ${cfg.lobbyChannelIds?.length ? cfg.lobbyChannelIds.map(id => `<#${id}>`).join(', ') : 'Not set'}\n**Matchups channel:** ${cfg.matchupsChannelId ? `<#${cfg.matchupsChannelId}>` : 'Not set'}\n**Staff panel:** ${cfg.staffPanelChannelId ? `<#${cfg.staffPanelChannelId}>` : 'Not set'}`);
+  const row1 = new ActionRowBuilder().addComponents(
+    new ButtonBuilder().setCustomId('setup:sm:start').setLabel('▶️ Start').setStyle(ButtonStyle.Success).setDisabled(running),
+    new ButtonBuilder().setCustomId('setup:sm:bell').setLabel('🔔 Next Round').setStyle(ButtonStyle.Primary).setDisabled(!running),
+    new ButtonBuilder().setCustomId('setup:sm:stop').setLabel('⏹ End Session').setStyle(ButtonStyle.Danger).setDisabled(!running),
+    new ButtonBuilder().setCustomId('setup:sm:setinterval').setLabel('⏱ Set Interval').setStyle(ButtonStyle.Secondary),
+    new ButtonBuilder().setCustomId('setup:main').setLabel('⬅ Back').setStyle(ButtonStyle.Secondary),
+  );
+  const lobbySelect = new ChannelSelectMenuBuilder().setCustomId('setup:sm:lobby:select').setPlaceholder('Set lobby voice channel(s)...').setChannelTypes(ChannelType.GuildVoice, ChannelType.GuildStageVoice).setMinValues(0).setMaxValues(5);
+  if (cfg.lobbyChannelIds?.length) lobbySelect.setDefaultChannels(...cfg.lobbyChannelIds.slice(0, 5));
+  const matchupsSelect = new ChannelSelectMenuBuilder().setCustomId('setup:sm:matchups:select').setPlaceholder('Set matchups/announcements text channel...').setChannelTypes(ChannelType.GuildText).setMinValues(0).setMaxValues(1);
+  if (cfg.matchupsChannelId) matchupsSelect.setDefaultChannels(cfg.matchupsChannelId);
+  const staffSelect = new ChannelSelectMenuBuilder().setCustomId('setup:sm:staffpanel:select').setPlaceholder('Set staff panel channel (staff only)...').setChannelTypes(ChannelType.GuildText).setMinValues(0).setMaxValues(1);
+  if (cfg.staffPanelChannelId) staffSelect.setDefaultChannels(cfg.staffPanelChannelId);
+  return { embeds: [embed], components: [row1, new ActionRowBuilder().addComponents(lobbySelect), new ActionRowBuilder().addComponents(matchupsSelect), new ActionRowBuilder().addComponents(staffSelect)] };
+}
+
 function buildTempRolesSetupMessage(guildId) {
   const cfg = tempRolesCache[guildId] || {};
   const rules = getTimedRules(guildId);
@@ -781,10 +1261,71 @@ function buildStickySetupMessage(guildId) {
 }
 
 // ===========================================================================
-//  BUTTON HANDLER
+//  HSC BUTTON HANDLER
 // ===========================================================================
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isButton()) return;
+
+  if (interaction.customId.startsWith('speedmatch:')) {
+    const guildId = interaction.guildId; const guild = interaction.guild;
+    const cfg = ensureVcShuffleGuildConfig(guildId);
+    const isStaff = interaction.memberPermissions?.has(PermissionFlagsBits.ManageGuild) ||
+      (cfg.staffRoleIds || []).some(id => interaction.member?.roles?.cache?.has(id));
+    if (!isStaff) return interaction.reply({ content: '❌ Staff only.', flags: MessageFlags.Ephemeral });
+    const action = interaction.customId.split(':')[1];
+    try {
+      await interaction.deferUpdate();
+      if (action === 'start') {
+        if (!cfg.lobbyChannelIds.length) return interaction.followUp({ content: '❌ No lobby channels configured.', flags: MessageFlags.Ephemeral });
+        await startVcShuffle(guild, guildId, true);
+      } else if (action === 'bell') {
+        const state = shuffleState.get(guildId);
+        if (state?.warningTimeoutId) { clearTimeout(state.warningTimeoutId); state.warningTimeoutId = null; }
+        await postBellMessage(guild, guildId); await runShuffleRound(guild, guildId); scheduleNextShuffle(guild, guildId);
+      } else if (action === 'stop') { await stopVcShuffle(guild, guildId); }
+      await refreshStaffPanel(guild, guildId);
+    } catch (err) {
+      console.error('[speedmatch] button error:', err);
+      try { await interaction.followUp({ content: '❌ Something went wrong.', flags: MessageFlags.Ephemeral }); } catch {}
+    }
+    return;
+  }
+
+  if (interaction.customId.startsWith('hsc:')) {
+    const parts = interaction.customId.split(':'); const action = parts[1]; const roomId = parts[2];
+    const guildId = interaction.guildId; const guild = interaction.guild;
+    const userId = interaction.user.id; const state = shuffleState.get(guildId);
+    if (!state) return interaction.reply({ content: '❌ No active session.', flags: MessageFlags.Ephemeral });
+    const roomCh = guild.channels.cache.get(roomId);
+    if (!roomCh) return interaction.reply({ content: '❌ Room not found.', flags: MessageFlags.Ephemeral });
+    const roomMembers = [...roomCh.members.values()].filter(m => !m.user.bot);
+    const partner = roomMembers.find(m => m.id !== userId);
+    const cfg = ensureVcShuffleGuildConfig(guildId);
+
+    if (action === 'matchagain') {
+      if (!state.matchAgainVotes) state.matchAgainVotes = new Map();
+      state.matchAgainVotes.set(userId, partner?.id || null);
+      const partnerVoted = partner && state.matchAgainVotes.get(partner.id) === userId;
+      if (partnerVoted) return interaction.reply({ content: '🎉 Both of you voted Match Again! You\'ll be paired together next round.', flags: MessageFlags.Ephemeral });
+      return interaction.reply({ content: '🔁 Vote recorded! If your match also votes Match Again, you\'ll be re-paired next round.', flags: MessageFlags.Ephemeral });
+    }
+    if (action === 'skip') {
+      if (partner) {
+        if (!state.skipHistory) state.skipHistory = new Set();
+        state.skipHistory.add(pairKey(userId, partner.id));
+      }
+      const holdingCh = cfg.holdingChannelId ? guild.channels.cache.get(cfg.holdingChannelId) : null;
+      const lobbyCh = cfg.lobbyChannelIds?.[0] ? guild.channels.cache.get(cfg.lobbyChannelIds[0]) : null;
+      const dest = holdingCh || lobbyCh;
+      if (dest) {
+        try {
+          const skipper = guild.members.cache.get(userId);
+          if (skipper?.voice?.channelId) await skipper.voice.setChannel(dest);
+        } catch (err) { console.error('[hsc:skip] move skipper:', err.message); }
+      }
+      return interaction.reply({ content: '⏭️ You\'ve been moved to holding. Your match will rotate at the bell.', flags: MessageFlags.Ephemeral });
+    }
+  }
 
   if (interaction.customId.startsWith('purge:')) {
     const [, action, amountStr, userId] = interaction.customId.split(':');
@@ -795,17 +1336,15 @@ client.on('interactionCreate', async (interaction) => {
       try {
         let messages = await interaction.channel.messages.fetch({ limit: 100 });
         if (userId !== 'all') messages = messages.filter(m => m.author.id === userId);
-        const pinnedSkipped = messages.filter(m => m.pinned).size; // pinned messages are never deleted
-        messages = [...messages.filter(m => !m.pinned).values()].slice(0, amount);
+        messages = [...messages.values()].slice(0, amount);
         const twoWeeksAgo = Date.now() - 14 * 24 * 60 * 60 * 1000;
         const bulkable = messages.filter(m => m.createdTimestamp > twoWeeksAgo);
         const tooOld   = messages.filter(m => m.createdTimestamp <= twoWeeksAgo);
         let deleted = 0;
-        serverLog.note(interaction.guild.id, { kind: 'purge', channelId: interaction.channel.id, userId: interaction.user.id });
         if (bulkable.length >= 2) { await interaction.channel.bulkDelete(bulkable); deleted += bulkable.length; }
         else if (bulkable.length === 1) { await bulkable[0].delete(); deleted++; }
         for (const m of tooOld) { try { await m.delete(); deleted++; } catch {} }
-        const warn = (tooOld.length > 0 ? `\n⚠️ ${tooOld.length} message(s) older than 14 days deleted one-by-one.` : '') + (pinnedSkipped > 0 ? `\n📌 Skipped ${pinnedSkipped} pinned message(s).` : '');
+        const warn = tooOld.length > 0 ? `\n⚠️ ${tooOld.length} message(s) older than 14 days deleted one-by-one.` : '';
         await interaction.editReply({ content: `✅ Deleted **${deleted}** message(s).${warn}` });
       } catch (err) {
         console.error('[purge] error:', err);
@@ -884,6 +1423,16 @@ function vcPwCanSet(member) {
   if (member.permissions.has(PermissionFlagsBits.ManageGuild)) return true;
   const cfg = vcPwGuildCfg(member.guild.id);
   return cfg.setterRoleIds.some(r => member.roles.cache.has(r));
+}
+
+// Speed Match lobbies / rooms are managed by the event system — never lock those.
+function vcPwChannelBlocked(guildId, channelId) {
+  const sc = vcShuffleConfig[guildId];
+  if (!sc) return false;
+  return (sc.lobbyChannelIds || []).includes(channelId) ||
+         (sc.createdChannelIds || []).includes(channelId) ||
+         (sc.cloudRoomIds || []).includes(channelId) ||
+         sc.holdingChannelId === channelId;
 }
 
 async function vcPwHash(password, salt) {
@@ -1089,6 +1638,7 @@ async function vcPwHandleCommand(interaction) {
     if (!vcPwCanSet(member)) return interaction.reply(vcPwEph('❌ You need a password-setter role (or Manage Server) to lock a voice channel.'));
     const ch = member.voice?.channel;
     if (!ch || ch.type !== ChannelType.GuildVoice) return interaction.reply(vcPwEph('🔊 Join the voice channel you want to lock first, then run this again.'));
+    if (vcPwChannelBlocked(guild.id, ch.id)) return interaction.reply(vcPwEph("❌ That channel is used by Speed Match and can't be password-locked."));
     const rec = vcPwLocks[guild.id]?.[ch.id];
     if (rec && rec.ownerId !== member.id && !isAdmin) return interaction.reply(vcPwEph(`🔒 <#${ch.id}> is already locked by <@${rec.ownerId}>.`));
     if (!guild.members.me.permissions.has(PermissionFlagsBits.ManageChannels)) return interaction.reply(vcPwEph('❌ I need the **Manage Channels** permission to lock a channel.'));
@@ -1285,13 +1835,12 @@ const commands = [
   new SlashCommandBuilder().setName('setup').setDescription('Open the HIGH-SPEED CONNECTION BOT configuration menu').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName('camera-setup').setDescription('Guided, step-by-step Camera Policy setup').setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild),
   new SlashCommandBuilder().setName('help').setDescription('Show all available HIGH-SPEED CONNECTION BOT commands'),
-  new SlashCommandBuilder().setName('agehelp').setDescription('Post forwardable steps for getting past the iOS 18+ server block'),
   new SlashCommandBuilder().setName('botinfo').setDescription('Show info about HIGH-SPEED CONNECTION BOT'),
   new SlashCommandBuilder().setName('serverinfo').setDescription('Show info about this server'),
   new SlashCommandBuilder().setName('channel-index').setDescription('Post a formatted index of all channels in this server')
     .addStringOption(opt => opt.setName('category').setDescription('Only list channels in this category (optional)').setRequired(false)),
   new SlashCommandBuilder().setName('export-channels').setDescription('Export all channels to a channels.json file'),
-  new SlashCommandBuilder().setName('userinfo').setDescription('Show profile, server and live info for a user (staff see extra details)')
+  new SlashCommandBuilder().setName('userinfo').setDescription('Show profile info for a user, even if they left the server')
     .addUserOption(opt => opt.setName('user').setDescription('The user to look up').setRequired(true)),
   new SlashCommandBuilder().setName('roleinfo').setDescription('Show info about a role')
     .addRoleOption(opt => opt.setName('role').setDescription('The role to look up').setRequired(true)),
@@ -1325,66 +1874,168 @@ const commands = [
     .addSubcommand(sub => sub.setName('set').setDescription('Set the announcement link').addStringOption(opt => opt.setName('url').setDescription('Link to your policy post').setRequired(true)))
     .addSubcommand(sub => sub.setName('clear').setDescription('Remove the announcement link'))
     .addSubcommand(sub => sub.setName('view').setDescription('View the current announcement link')),
+  new SlashCommandBuilder().setName('speed-match').setDescription('High-Speed Connection — VC speed match event')
+    .setDefaultMemberPermissions(PermissionFlagsBits.ManageGuild)
+    .addSubcommand(sub => sub.setName('start').setDescription('Start the session (runs first round immediately)'))
+    .addSubcommand(sub => sub.setName('stop').setDescription('Stop the session and clean up'))
+    .addSubcommand(sub => sub.setName('status').setDescription('Show current shuffle configuration and state'))
+    .addSubcommand(sub => sub.setName('set-group-size').setDescription('Set members per shuffle group')
+      .addIntegerOption(opt => opt.setName('min').setDescription('Min group size').setRequired(true).setMinValue(1).setMaxValue(10))
+      .addIntegerOption(opt => opt.setName('max').setDescription('Max group size').setRequired(true).setMinValue(1).setMaxValue(20)))
+    .addSubcommand(sub => sub.setName('set-interval').setDescription('Set shuffle interval in minutes')
+      .addIntegerOption(opt => opt.setName('min').setDescription('Min minutes').setRequired(true).setMinValue(1).setMaxValue(60))
+      .addIntegerOption(opt => opt.setName('max').setDescription('Max minutes').setRequired(true).setMinValue(1).setMaxValue(60)))
+    .addSubcommand(sub => sub.setName('add-lobby').setDescription('Add a lobby voice channel').addChannelOption(opt => opt.setName('channel').setDescription('Voice channel').setRequired(true)))
+    .addSubcommand(sub => sub.setName('remove-lobby').setDescription('Remove a lobby voice channel').addChannelOption(opt => opt.setName('channel').setDescription('Voice channel').setRequired(true)))
+    .addSubcommand(sub => sub.setName('set-category').setDescription('Set the category for temp rooms').addChannelOption(opt => opt.setName('category').setDescription('Category').setRequired(true)))
+    .addSubcommand(sub => sub.setName('set-announce').setDescription('Set announcement text channel').addChannelOption(opt => opt.setName('channel').setDescription('Text channel').setRequired(true)))
+    .addSubcommand(sub => sub.setName('shuffle-now').setDescription('Ring the bell and start a new round now'))
+    .addSubcommand(sub => sub.setName('end-session').setDescription('End session and post summary'))
+    .addSubcommand(sub => sub.setName('set-participant-role').setDescription('Role assigned when someone joins a lobby').addRoleOption(opt => opt.setName('role').setDescription('Participant role').setRequired(true)))
+    .addSubcommand(sub => sub.setName('add-staff-role').setDescription('Add a staff role with access to temp rooms').addRoleOption(opt => opt.setName('role').setDescription('Staff role').setRequired(true)))
+    .addSubcommand(sub => sub.setName('remove-staff-role').setDescription('Remove a staff role').addRoleOption(opt => opt.setName('role').setDescription('Staff role').setRequired(true)))
+    .addSubcommand(sub => sub.setName('set-bot-role').setDescription("Set the bot's managed role").addRoleOption(opt => opt.setName('role').setDescription("Bot's role").setRequired(true)))
+    .addSubcommand(sub => sub.setName('set-warning-seconds').setDescription('Seconds before bell to post warning').addIntegerOption(opt => opt.setName('seconds').setDescription('Seconds').setRequired(true).setMinValue(5).setMaxValue(300)))
+    .addSubcommand(sub => sub.setName('set-connection-mode').setDescription('Set pairing mode: standard or role-based')
+      .addStringOption(opt => opt.setName('mode').setDescription('Mode').setRequired(true)
+        .addChoices({ name: 'Standard (1-on-1 anti-repeat)', value: 'standard' }, { name: 'Role-Based (pools)', value: 'role-based' })))
+    .addSubcommand(sub => sub.setName('set-holding-channel').setDescription('VC where skipped members wait until the bell').addChannelOption(opt => opt.setName('channel').setDescription('Voice channel').setRequired(true))),
   new SlashCommandBuilder().setName('vc-password').setDescription('Password-protect a regular voice channel')
     .addSubcommand(sub => sub.setName('set').setDescription('Lock the voice channel you are in with a password (setter roles / Manage Server)'))
     .addSubcommand(sub => sub.setName('clear').setDescription('Remove the password from a voice channel')
       .addChannelOption(opt => opt.setName('channel').setDescription('Voice channel (defaults to the one you are in)').addChannelTypes(ChannelType.GuildVoice).setRequired(false)))
     .addSubcommand(sub => sub.setName('status').setDescription('List locked voice channels (Manage Server)'))
     .addSubcommand(sub => sub.setName('panel').setDescription('Post the Enter Password panel in this channel (Manage Server)')),
-  ...nekoModule.commands,
-   ...waifu.commands,
-  ...jailModule.commands,
-  ...permGuard.commands,
-  ...serverLog.commands,
-  ...permCheck.commands,
+  new SlashCommandBuilder().setName('neko').setDescription('Get a random neko picture'),
+  (() => {
+    const c = new SlashCommandBuilder().setName('nekos').setDescription('Random NSFW neko pic (age-restricted channels only)')
+      .addStringOption(opt => opt.setName('tags').setDescription('Optional tags to narrow results, comma separated (e.g. blue hair, maid)').setRequired(false));
+    if (typeof c.setNSFW === 'function') c.setNSFW(true); // Discord-side age restriction, when this discord.js version supports it
+    return c;
+  })(),
+  (() => {
+    const c = new SlashCommandBuilder().setName('nsfw').setDescription('Random NSFW art in different styles (age-restricted channels only)')
+      .addStringOption(opt => opt.setName('style').setDescription('Art style (default: any)').setRequired(false)
+        .addChoices(
+          { name: 'Realistic (drawn)', value: 'realistic' },
+          { name: '3D / CGI', value: '3d' },
+          { name: 'Western cartoon / comic', value: 'western' },
+          { name: 'Any', value: 'any' },
+        ))
+      .addStringOption(opt => opt.setName('tag').setDescription('Optional tag to narrow results (e.g. blue hair)').setRequired(false));
+    if (typeof c.setNSFW === 'function') c.setNSFW(true);
+    return c;
+  })(),
   poolModule.command,
   stickyCommand.command,
 ].map(cmd => cmd.toJSON());
 
 poolModule.init(client, () => db);
-nekoModule.init(client);
-waifu.init(client);
-// Sync Guard shares the jail's staff log, and keeps the jail's own lock-outs and channels out of its way.
-permGuard.init(client, () => db, {
-  log: (guild, text) => jailModule.guard.log(guild, text),
-  systemOverwrites: guild => jailModule.guard.lockOverwritesFor(guild),
-  isManaged: (guildId, channelId) => jailModule.guard.isManagedChannel(guildId, channelId),
-});
-serverLog.init(client, () => db, {
-  staffRoleIds: guildId => jailModule.guard.staffRoleIds(guildId), // the log channel is visible to the jail's staff roles
-});
-jailModule.init(client, () => db, {
-  // The button that opens this server's jail page, shown on the staff control panel.
-  dashboardUrl: guildId => `${DASHBOARD_LINK}/jail?guild=${guildId}`,
-  // Cancel someone's running temp roles when they're jailed.
-  takeTempRoles: async (guildId, userId) => {
-    const mine = tempRoleGrants.filter(g => g.guildId === guildId && g.userId === userId);
-    if (mine.length) { tempRoleGrants = tempRoleGrants.filter(g => !mine.includes(g)); await saveTRGrants(); }
-    return { added: mine.flatMap(g => g.addedRoleIds || []), restore: mine.flatMap(g => g.restoreRoleIds || []) };
-  },
-});
 stickyCommand.init(client, () => stickyCache, saveSticky);
-welcome.init(client, { token: TOKEN, commands, setupMenu: buildMainMenuMessage });
-prefix.init(client, { jail: jailModule.admin, fix: welcome.fixCommands, permcheck: permCheck.textReport, commands });
-// /permcheck reads each feature's saved settings so it only checks what a server actually uses.
-permCheck.init(client, guild => {
-  const gid = guild.id;
-  return {
-    camera: cameraConfig[gid],
-    cameraChannelIds: cameraConfig[gid] ? [...getEffectiveMonitoredChannelIds(gid, guild)] : [],
-    vcPw: vcPwConfig[gid], vcPwLocks: vcPwLocks[gid],
-    sticky: stickyCache[gid],
-    temp: tempRolesCache[gid], timedRules: getTimedRules(gid),
-    jail: jailModule._test.store(gid).config, jailNeeded: jailModule.NEEDED,
-    serverLog: serverLog._test.cfgOf(gid),
-    syncTargets: permGuard._test.store(gid).targets,
-  };
-});
 
 async function registerCommands() {
   const rest = new REST({ version: '10' }).setToken(TOKEN);
-  await welcome.syncGlobal(rest, client.user.id, commands);
+  await rest.put(Routes.applicationCommands(client.user.id), { body: commands });
   console.log('[startup] Slash commands registered globally.');
+}
+
+// ===========================================================================
+//  /nekos — nekos.moe NSFW images (age-restricted channels only)
+//  API docs: https://docs.nekos.moe/  (5 requests / 10s, wants a User-Agent)
+// ===========================================================================
+const NEKOS_MOE_UA = 'HighSpeedConnectionBot (github.com/ad0rkableg33k/HIGH-SPEED-CONNECTION)';
+// Anything tagged with these is never shown, and these can't be searched for.
+const NEKOS_BLOCKED_TAG_RE = /\b(loli\w*|shota\w*|child\w*|kids?|underage|minors?|toddlers?|babys?|infants?|pre-?teens?|jailbait|little[ _-]?(girl|boy))\b/i;
+const nekosCooldown = new Map(); // userId -> last use (ms)
+
+function isAgeRestrictedChannel(ch) {
+  if (!ch) return false;
+  if (typeof ch.isThread === 'function' && ch.isThread()) return !!ch.parent?.nsfw;
+  return ch.nsfw === true;
+}
+
+async function nekosMoeFetch(apiPath, options = {}) {
+  const res = await fetch(`https://nekos.moe/api/v1${apiPath}`, {
+    ...options,
+    headers: { 'User-Agent': NEKOS_MOE_UA, ...(options.headers || {}) },
+    signal: AbortSignal.timeout(8000),
+  });
+  if (res.status === 429) { const e = new Error('nekos.moe rate limited us'); e.rateLimited = true; throw e; }
+  if (!res.ok) throw new Error(`nekos.moe returned ${res.status}`);
+  return res.json();
+}
+
+function nekosPickSafe(images) {
+  const ok = (images || []).filter(img => img?.id && !(img.tags || []).some(t => NEKOS_BLOCKED_TAG_RE.test(String(t))));
+  return ok.length ? ok[Math.floor(Math.random() * ok.length)] : null;
+}
+
+async function nekosMoeRandomNsfw(tags) {
+  if (!tags.length) {
+    const data = await nekosMoeFetch('/random/image?nsfw=true&count=10');
+    return nekosPickSafe(data.images);
+  }
+  // Tag search has no "random" mode, so grab a random page of 50 from the first 300 results and pick from it.
+  const search = (skip) => nekosMoeFetch('/images/search', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ nsfw: true, tags, sort: 'newest', skip, limit: 50 }),
+  });
+  let pick = nekosPickSafe((await search(Math.floor(Math.random() * 6) * 50)).images);
+  if (!pick) pick = nekosPickSafe((await search(0)).images); // random page was empty — fall back to the first page
+  return pick;
+}
+
+// ===========================================================================
+//  /nsfw — Danbooru NSFW art in other styles (drawn / 3D / realistic-style art)
+//  Danbooru bans real photos. Anonymous API: max 2 tags per query (rating:* is free).
+// ===========================================================================
+const NSFW_UA = NEKOS_MOE_UA;
+const NSFW_STYLE_TAGS = { realistic: 'realistic', '3d': '3d', western: 'western_comics_(style)', any: null };
+const NSFW_STYLE_LABELS = { realistic: 'Realistic-style art', '3d': '3D / CGI', western: 'Western cartoon / comic', any: 'Random' };
+// Substring match on each tag. Deliberately over-blocks: anything that might read as young, plus anything photo-like.
+const NSFW_BLOCKED_RE = /(loli|shota|child|kid|underage|minor|toddler|baby|infant|preteen|pre-teen|jailbait|little_(girl|boy)|aged_down|age_regression|elementary|middle_school|kindergarten|randoseru|young|flat_chest|petite|photo|real_life|real_person|celebrity|cosplay|ai-generated|ai-assisted|deepfake)/i;
+const NSFW_ALLOWED_LOLITA_RE = /^(lolita_fashion|gothic_lolita|sweet_lolita|classic_lolita|lolita_hairband)$/i; // clothing styles, not the other thing
+const nsfwCooldown = new Map();
+
+function nsfwTagIsBlocked(tag) {
+  const t = String(tag);
+  return !NSFW_ALLOWED_LOLITA_RE.test(t) && NSFW_BLOCKED_RE.test(t);
+}
+
+function nsfwPickSafe(posts) {
+  const ok = (Array.isArray(posts) ? posts : []).filter(p => {
+    if (!p || !p.id || p.is_banned || p.rating !== 'e') return false;
+    const url = p.large_file_url || p.file_url;
+    if (!url || !/\.(jpe?g|png|webp|gif)(\?|$)/i.test(url)) return false;
+    const tags = String(p.tag_string || '').split(/\s+/).filter(Boolean);
+    if (!tags.length) return false; // untagged = can't verify, skip
+    return !tags.some(nsfwTagIsBlocked);
+  });
+  return ok.length ? ok[Math.floor(Math.random() * ok.length)] : null;
+}
+
+async function nsfwDanbooruRandom(styleKey, userTag) {
+  const tagParts = ['rating:explicit'];
+  if (NSFW_STYLE_TAGS[styleKey]) tagParts.push(NSFW_STYLE_TAGS[styleKey]);
+  if (userTag) tagParts.push(userTag);
+  const fetchPage = async (page) => {
+    const qs = new URLSearchParams({
+      tags: tagParts.join(' '), limit: '100', page: String(page),
+      only: 'id,rating,file_url,large_file_url,tag_string,tag_string_artist,tag_string_character,is_banned',
+    });
+    const res = await fetch(`https://danbooru.donmai.us/posts.json?${qs}`, {
+      headers: { 'User-Agent': NSFW_UA }, signal: AbortSignal.timeout(10000),
+    });
+    if (res.status === 429) { const e = new Error('danbooru rate limited us'); e.rateLimited = true; throw e; }
+    if (res.status === 422) { const e = new Error('danbooru rejected the tag query'); e.badQuery = true; throw e; }
+    if (!res.ok) throw new Error(`danbooru returned ${res.status}`);
+    return res.json();
+  };
+  // No random mode without spending a tag slot, so pick a random page out of the first 10 and choose from it.
+  let pick = nsfwPickSafe(await fetchPage(1 + Math.floor(Math.random() * 10)));
+  if (!pick) pick = nsfwPickSafe(await fetchPage(1)); // random page was empty — fall back to the first page
+  return pick;
 }
 
 // ===========================================================================
@@ -1393,45 +2044,107 @@ async function registerCommands() {
 client.on('interactionCreate', async (interaction) => {
   if (!interaction.isChatInputCommand()) return;
   try {
-    if (interaction.commandName === 'help') {
-      const embed = new EmbedBuilder().setColor(0x8a2be2).setTitle('⚙️ HIGH-SPEED CONNECTION BOT — Commands')
-        .setDescription(`💻 **[Open the Dashboard](${DASHBOARD_LINK})**`)
-        .addFields(
-          { name: '🔞 Slash commands missing?', value: 'This bot is labeled 18+. Use slash commands in age-restricted channels, or the server owner can mark the whole server 18+ (members under 18 lose access). Text commands work without that.' },
-          { name: '💬 Text Commands', value: 'Every command also works as `!name` or `@mention name`, if slash commands fail. Extras: `ping` `fix` `permcheck` `jail setup/reset/delete`' },
-          { name: '📋 General',        value: '`/help` `/agehelp` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo`' },
-         { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` (NSFW) · `/nekohelp` · `/waifu` (nekos.best, or NSFW gifs) · `/waifuhelp` (guide)' },
-          { name: '#️⃣ Channel Index',  value: '`/channel-index` `/export-channels`' },
-          { name: '📷 Camera Policy',  value: '`/camera-setup` (guided) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`' },
-          { name: '🔐 VC Passwords',   value: '`/vc-password set` `clear` `status` `panel`' },
-          { name: '📌 Sticky Notes',   value: '`/sticky set` `edit` `remove` `list`' },
-          { name: '⛓️ Jail',           value: '`/jail` `/unjail` `/jail-ban` `/jail-kick` `/jail-timeout` `/jail-record` `/jail-dashboard` (staff) · `/jail-setup` (Manage Server: Jail, Cage Match or both)' },
-          { name: '🥊 Cage Match',     value: '`/cagematch` (staff): lock 2 to 4 feuding members into one voice channel until they all press **We are done fighting**. Spectate from `#public-viewing` with the **Public Viewing** role.' },
-          { name: '🛠️ Staff Panel',    value: 'A pinned control panel in the jail staff channel does all of the above with buttons. The web dashboard has the same forms (who, what, where, when).' },
-          { name: '📋 Server Log',     value: '`/logs setup` `status` `route` `ignore` `test` (Manage Server): who joined or left, what was edited or deleted and by whom, bans, kicks, timeouts, role and channel changes.' },
-          { name: '🔁 Sync Guard',     value: '`/syncguard add` `remove` `list` `now` (Manage Server): keep a category\'s channels synced to it, automatically.' },
-          { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
-          { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
-          { name: '🩺 Permission Check', value: '`/permcheck` (Manage Server): what I am missing, and where.' },
-          { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge` (skips pinned messages)' },
-        ).setFooter({ text: 'HIGH-SPEED CONNECTION BOT · Made with 🖤' });
-      return interaction.reply({ embeds: [embed] });
+    if (interaction.commandName === 'neko') {
+      await interaction.deferReply();
+      try {
+        const res = await fetch('https://nekos.best/api/v2/neko');
+        if (!res.ok) throw new Error(`nekos.best returned ${res.status}`);
+        const r = (await res.json()).results?.[0];
+        if (!r) throw new Error('no results');
+        const embed = new EmbedBuilder().setColor(0x8a2be2)
+          .setTitle("Here's a picture of a neko")
+          .setDescription(`**Artist:** [${r.artist_name}](${r.artist_href})\n**Source:** ${r.source_url}`)
+          .setImage(r.url)
+          .setFooter({ text: 'Powered by nekos.best' });
+        return interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        console.error('[neko] error:', err.message);
+        return interaction.editReply('The cats escaped. Try again.');
+      }
     }
 
-    if (interaction.commandName === 'agehelp') {
-      // A normal message, not ephemeral, so it can be forwarded.
-      return interaction.reply({ content: [
-        '**Blocked by the 18+ gate on iPhone or iPad?** You can\'t change this in the iOS app.',
-        '1. Open Discord on a computer or in a web browser',
-        '2. Click the gear (User Settings), bottom left',
-        '3. Go to **Messaging Permissions**',
-        '4. Turn on **Allow access to age-restricted servers on iOS**',
-        '5. Go back to your phone',
-        'On a phone browser? Copy this into the address bar. Tapping it just opens the app.',
-        '```\nhttps://www.discord.com/login\n```',
-        'Adults only. Still blocked? Check User Settings > Account Status for your age group.',
-        '<https://support.discord.com/hc/en-us/articles/1500005292701>',
-      ].join('\n') });
+    if (interaction.commandName === 'nekos') {
+      if (!interaction.inGuild() || !isAgeRestrictedChannel(interaction.channel))
+        return interaction.reply({ content: '🔞 This command only works in age-restricted channels.', flags: MessageFlags.Ephemeral });
+      const lastUse = nekosCooldown.get(interaction.user.id) || 0;
+      if (Date.now() - lastUse < 4000)
+        return interaction.reply({ content: '⏳ Slow down a little.', flags: MessageFlags.Ephemeral });
+      nekosCooldown.set(interaction.user.id, Date.now());
+
+      const rawTags = interaction.options.getString('tags') || '';
+      const tags = [...new Set(rawTags.split(',').map(t => t.trim().toLowerCase().slice(0, 50)).filter(Boolean))].slice(0, 5);
+      if (tags.some(t => NEKOS_BLOCKED_TAG_RE.test(t)))
+        return interaction.reply({ content: "❌ That tag isn't allowed.", flags: MessageFlags.Ephemeral });
+
+      await interaction.deferReply();
+      try {
+        const img = await nekosMoeRandomNsfw(tags);
+        if (!img) return interaction.editReply(tags.length ? `😿 Nothing found for **${tags.join(', ')}**. Try fewer or different tags.` : '😿 Nothing came back. Try again.');
+        const embed = new EmbedBuilder().setColor(0x8a2be2)
+          .setTitle('🔞 Random nekos.moe pic')
+          .setURL(`https://nekos.moe/post/${img.id}`)
+          .setImage(`https://nekos.moe/image/${img.id}.jpg`)
+          .setFooter({ text: 'Powered by nekos.moe' });
+        const shownTags = (img.tags || []).slice(0, 12).join(', ');
+        const desc = [img.artist ? `**Artist:** ${img.artist}` : null, shownTags ? `**Tags:** ${shownTags}` : null].filter(Boolean).join('\n');
+        if (desc) embed.setDescription(desc.slice(0, 1000));
+        return interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        console.error('[nekos] error:', err.message);
+        return interaction.editReply(err.rateLimited ? '⏳ nekos.moe is rate limiting us. Try again in a few seconds.' : 'The cats escaped. Try again.');
+      }
+    }
+
+    if (interaction.commandName === 'nsfw') {
+      if (!interaction.inGuild() || !isAgeRestrictedChannel(interaction.channel))
+        return interaction.reply({ content: '🔞 This command only works in age-restricted channels.', flags: MessageFlags.Ephemeral });
+      const lastUse = nsfwCooldown.get(interaction.user.id) || 0;
+      if (Date.now() - lastUse < 4000)
+        return interaction.reply({ content: '⏳ Slow down a little.', flags: MessageFlags.Ephemeral });
+      nsfwCooldown.set(interaction.user.id, Date.now());
+
+      const styleKey = interaction.options.getString('style') || 'any';
+      // Danbooru tags use underscores. Plain tag names only: no metatags (rating:, order:), no negation, no wildcards.
+      const userTag = (interaction.options.getString('tag') || '').trim().toLowerCase().replace(/\s+/g, '_').slice(0, 50);
+      if (userTag && (!/^[a-z0-9_()'.!]+$/.test(userTag) || userTag.startsWith('_')))
+        return interaction.reply({ content: "❌ Use a plain tag like `blue hair` (letters, numbers and spaces).", flags: MessageFlags.Ephemeral });
+      if (userTag && nsfwTagIsBlocked(userTag))
+        return interaction.reply({ content: "❌ That tag isn't allowed.", flags: MessageFlags.Ephemeral });
+
+      await interaction.deferReply();
+      try {
+        const post = await nsfwDanbooruRandom(styleKey, userTag);
+        if (!post) return interaction.editReply(userTag ? `😿 Nothing found for **${userTag.replace(/_/g, ' ')}** in that style. Try a different tag or style.` : '😿 Nothing came back. Try again.');
+        const clean = s => String(s || '').split(/\s+/).filter(Boolean).slice(0, 3).map(x => x.replace(/_/g, ' ')).join(', ');
+        const artist = clean(post.tag_string_artist);
+        const chars = clean(post.tag_string_character);
+        const embed = new EmbedBuilder().setColor(0x8a2be2)
+          .setTitle(`🔞 ${NSFW_STYLE_LABELS[styleKey]}`)
+          .setURL(`https://danbooru.donmai.us/posts/${post.id}`)
+          .setImage(post.large_file_url || post.file_url)
+          .setFooter({ text: 'Powered by Danbooru' });
+        const desc = [artist ? `**Artist:** ${artist}` : null, chars ? `**Character:** ${chars}` : null].filter(Boolean).join('\n');
+        if (desc) embed.setDescription(desc.slice(0, 500));
+        return interaction.editReply({ embeds: [embed] });
+      } catch (err) {
+        console.error('[nsfw] error:', err.message);
+        if (err.rateLimited) return interaction.editReply('⏳ Rate limited. Try again in a few seconds.');
+        if (err.badQuery) return interaction.editReply('😿 That tag/style combo was rejected. Try a different tag.');
+        return interaction.editReply('Something broke. Try again.');
+      }
+    }
+
+    if (interaction.commandName === 'help') {
+      const embed = new EmbedBuilder().setColor(0x8a2be2).setTitle('⚙️ HIGH-SPEED CONNECTION BOT — Commands')
+        .addFields(
+          { name: '📋 General',              value: '`/help` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo` `/purge` `/neko` `/nekos` `/nsfw` (last two: age-restricted channels)', inline: false },
+          { name: '# Channel Index',         value: '`/channel-index` `/export-channels`', inline: false },
+          { name: '📷 Camera Policy',        value: '`/camera-setup` (guided walkthrough) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`', inline: false },
+          { name: '💨 High-Speed Connection',value: '`/speed-match start/stop/status/shuffle-now/end-session`\n`/speed-match set-connection-mode` `/speed-match set-holding-channel` and more', inline: false },
+          { name: '🔐 VC Passwords',         value: '`/vc-password set` (lock the VC you are in) · `/vc-password clear` · `/vc-password status` · `/vc-password panel`', inline: false },
+          { name: '⚙️ Admin',                value: '`/setup` — interactive config menu', inline: false },
+        ).setFooter({ text: 'HIGH-SPEED CONNECTION BOT · Made with 🖤' });
+      return interaction.reply({ embeds: [embed] });
     }
 
     if (interaction.commandName === 'botinfo') {
@@ -1479,7 +2192,35 @@ client.on('interactionCreate', async (interaction) => {
       return interaction.editReply({ content: `Exported ${data.length} channels.`, files: [{ attachment: stream, name: 'channels.json' }] });
     }
 
-    if (interaction.commandName === 'userinfo') return userInfo.handle(interaction);
+    if (interaction.commandName === 'userinfo') {
+      await interaction.deferReply();
+      const targetUser = interaction.options.getUser('user');
+      const fullUser   = await client.users.fetch(targetUser.id, { force: true });
+      let member = null;
+      try { member = await interaction.guild.members.fetch(targetUser.id); } catch {}
+      const embed = new EmbedBuilder()
+        .setColor(member?.displayHexColor && member.displayHexColor !== '#000000' ? member.displayHexColor : 0x8a2be2)
+        .setTitle(fullUser.username).setThumbnail(fullUser.displayAvatarURL({ size: 256 }))
+        .addFields(
+          { name: 'User ID',         value: fullUser.id,                                              inline: true },
+          { name: 'Display Name',    value: fullUser.globalName || fullUser.username,                  inline: true },
+          { name: 'Bot Account',     value: fullUser.bot ? 'Yes' : 'No',                             inline: true },
+          { name: 'Account Created', value: `<t:${Math.floor(fullUser.createdTimestamp / 1000)}:F>`, inline: false },
+        ).setTimestamp();
+      if (fullUser.banner) embed.setImage(fullUser.bannerURL({ size: 512 }));
+      if (member) {
+        embed.addFields(
+          { name: 'In This Server', value: 'Yes',                                                   inline: true },
+          { name: 'Nickname',       value: member.nickname || '—',                                   inline: true },
+          { name: 'Joined Server',  value: `<t:${Math.floor(member.joinedTimestamp / 1000)}:F>`,    inline: false },
+        );
+        const roles = member.roles.cache.filter(r => r.id !== interaction.guild.id).map(r => r.name);
+        if (roles.length) embed.addFields({ name: `Roles (${roles.length})`, value: roles.join(', ').slice(0, 1024) });
+      } else {
+        embed.addFields({ name: 'In This Server', value: 'No — showing global profile only', inline: true });
+      }
+      return interaction.editReply({ embeds: [embed] });
+    }
 
     if (interaction.commandName === 'roleinfo') {
       const role = interaction.options.getRole('role');
@@ -1520,7 +2261,7 @@ client.on('interactionCreate', async (interaction) => {
         .setDescription(
           `You are about to delete up to **${amount}** message(s) in <#${interaction.channel.id}>` +
           (userFilter ? ` from **${userFilter.tag}**` : '') +
-          `.\n📌 Pinned messages are skipped.\n\nThis **cannot be undone**. Click Confirm to proceed.`
+          `.\n\nThis **cannot be undone**. Click Confirm to proceed.`
         );
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder().setCustomId(`purge:confirm:${amount}:${userFilter?.id || 'all'}`).setLabel('🗑️ Confirm Delete').setStyle(ButtonStyle.Danger),
@@ -1579,7 +2320,6 @@ client.on('interactionCreate', async (interaction) => {
         const role = interaction.options.getRole('role');
         if (gc.exemptRoles.includes(role.id)) return interaction.reply({ content: `**${role.name}** is already exempt.`, flags: MessageFlags.Ephemeral });
         gc.exemptRoles.push(role.id); await saveCameraConfig(cameraConfig);
-        await dropExemptWarnings(interaction.guild).catch(() => {}); // anyone with it who is mid-warning is let off right now
         return interaction.reply(`✅ **${role.name}** is now exempt from the cameras-on policy.`);
       }
       if (sub === 'remove') {
@@ -1653,6 +2393,122 @@ client.on('interactionCreate', async (interaction) => {
       for (let i = 1; i < embeds.length; i++) await interaction.followUp({ embeds: [embeds[i]] });
     }
 
+    if (interaction.commandName === 'speed-match') {
+      const sub = interaction.options.getSubcommand();
+      const guild = interaction.guild; const cfg = ensureVcShuffleGuildConfig(interaction.guildId);
+
+      if (sub === 'start') {
+        if (!cfg.lobbyChannelIds.length) return interaction.reply({ content: '❌ Add a lobby channel first with `/speed-match add-lobby`.', flags: MessageFlags.Ephemeral });
+        await interaction.deferReply(); await startVcShuffle(guild, interaction.guildId, true);
+        const state = shuffleState.get(interaction.guildId);
+        const nextIn = state?.nextShuffleAt ? Math.round((state.nextShuffleAt - Date.now()) / 1000 / 60) : '?';
+        return interaction.editReply(`🔀 **Session started!** First round complete. Next shuffle in ~${nextIn}m.`);
+      }
+      if (sub === 'stop' || sub === 'end-session') {
+        await interaction.deferReply(); await stopVcShuffle(guild, interaction.guildId);
+        return interaction.editReply('⏹️ **Session ended.** Everyone moved to lobby, summary posted.');
+      }
+      if (sub === 'shuffle-now') {
+        await interaction.deferReply();
+        const state = shuffleState.get(interaction.guildId);
+        if (state?.warningTimeoutId) { clearTimeout(state.warningTimeoutId); state.warningTimeoutId = null; }
+        await postBellMessage(guild, interaction.guildId);
+        await runShuffleRound(guild, interaction.guildId);
+        scheduleNextShuffle(guild, interaction.guildId);
+        return interaction.editReply('🔔 **Bell rung!** Everyone moved. Timer reset.');
+      }
+      if (sub === 'status') {
+        const state = shuffleState.get(interaction.guildId);
+        const nextIn = state?.nextShuffleAt ? `<t:${Math.floor(state.nextShuffleAt / 1000)}:R>` : 'N/A';
+        const modeLabel = cfg.connectionMode === 'role-based' ? 'Role-Based' : (cfg.minGroupSize === 1 ? '1-on-1' : `${cfg.minGroupSize}v${cfg.minGroupSize}`);
+        const embed = new EmbedBuilder().setColor(cfg.enabled ? 0x8a2be2 : 0x999999).setTitle('💨 High-Speed Connection — Status')
+          .addFields(
+            { name: 'Running',          value: cfg.enabled ? '🟢 Yes' : '🔴 No',       inline: true },
+            { name: 'Round #',          value: String(state?.roundNumber ?? 0),          inline: true },
+            { name: 'Next bell',        value: cfg.enabled ? nextIn : 'Not scheduled',  inline: true },
+            { name: 'Mode',             value: modeLabel,                                inline: true },
+            { name: 'Round length',     value: `${cfg.minIntervalMinutes}m`,             inline: true },
+            { name: 'Warn before bell', value: `${cfg.warningSeconds ?? 30}s`,           inline: true },
+            { name: 'Unique pairs',     value: String(state?.pairHistory?.size ?? 0),    inline: true },
+            { name: 'Unique skips',     value: String(state?.skipHistory?.size ?? 0),    inline: true },
+            { name: 'Active rooms',     value: String(cfg.createdChannelIds.length),     inline: true },
+            { name: 'Lobbies',          value: cfg.lobbyChannelIds.length ? cfg.lobbyChannelIds.map(id => `<#${id}>`).join(', ') : 'None', inline: false },
+            { name: 'Holding channel',  value: cfg.holdingChannelId ? `<#${cfg.holdingChannelId}>` : 'Not set (falls back to lobby)', inline: false },
+          );
+        return interaction.reply({ embeds: [embed], flags: MessageFlags.Ephemeral });
+      }
+      if (sub === 'set-group-size') {
+        const min = interaction.options.getInteger('min'); const max = interaction.options.getInteger('max');
+        if (min > max) return interaction.reply({ content: '❌ Min must be ≤ max.', flags: MessageFlags.Ephemeral });
+        cfg.minGroupSize = min; cfg.maxGroupSize = max; await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ Group size set to **${min}–${max}** per room.`);
+      }
+      if (sub === 'set-interval') {
+        const min = interaction.options.getInteger('min'); const max = interaction.options.getInteger('max');
+        if (min > max) return interaction.reply({ content: '❌ Min must be ≤ max.', flags: MessageFlags.Ephemeral });
+        cfg.minIntervalMinutes = min; cfg.maxIntervalMinutes = max; await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ Interval set to **${min}–${max}** minutes.`);
+      }
+      if (sub === 'add-lobby') {
+        const ch = interaction.options.getChannel('channel');
+        if (ch.type !== ChannelType.GuildVoice && ch.type !== ChannelType.GuildStageVoice) return interaction.reply({ content: '❌ Must be a voice channel.', flags: MessageFlags.Ephemeral });
+        if (cfg.lobbyChannelIds.includes(ch.id)) return interaction.reply({ content: `**${ch.name}** is already a lobby.`, flags: MessageFlags.Ephemeral });
+        cfg.lobbyChannelIds.push(ch.id); await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ **${ch.name}** added as a lobby channel.`);
+      }
+      if (sub === 'remove-lobby') {
+        const ch = interaction.options.getChannel('channel');
+        cfg.lobbyChannelIds = cfg.lobbyChannelIds.filter(id => id !== ch.id); await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ **${ch.name}** removed from lobby channels.`);
+      }
+      if (sub === 'set-category') {
+        const ch = interaction.options.getChannel('category');
+        if (ch.type !== ChannelType.GuildCategory) return interaction.reply({ content: '❌ Must be a category.', flags: MessageFlags.Ephemeral });
+        cfg.categoryId = ch.id; await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ Temp rooms will be created inside **${ch.name}**.`);
+      }
+      if (sub === 'set-announce') {
+        const ch = interaction.options.getChannel('channel');
+        cfg.announcementChannelId = ch.id; await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ Announcements will post in <#${ch.id}>.`);
+      }
+      if (sub === 'set-participant-role') {
+        cfg.participantRoleId = interaction.options.getRole('role').id; await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ **${interaction.options.getRole('role').name}** set as participant role.`);
+      }
+      if (sub === 'add-staff-role') {
+        const role = interaction.options.getRole('role');
+        if (!cfg.staffRoleIds) cfg.staffRoleIds = [];
+        if (cfg.staffRoleIds.includes(role.id)) return interaction.reply({ content: `**${role.name}** is already a staff role.`, flags: MessageFlags.Ephemeral });
+        cfg.staffRoleIds.push(role.id); await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ **${role.name}** added to staff roles.`);
+      }
+      if (sub === 'remove-staff-role') {
+        const role = interaction.options.getRole('role');
+        cfg.staffRoleIds = (cfg.staffRoleIds || []).filter(id => id !== role.id); await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ **${role.name}** removed from staff roles.`);
+      }
+      if (sub === 'set-bot-role') {
+        cfg.botRoleId = interaction.options.getRole('role').id; await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ Bot role set to **${interaction.options.getRole('role').name}**.`);
+      }
+      if (sub === 'set-warning-seconds') {
+        cfg.warningSeconds = interaction.options.getInteger('seconds'); await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ Warning fires **${cfg.warningSeconds}s** before the bell.`);
+      }
+      if (sub === 'set-connection-mode') {
+        const mode = interaction.options.getString('mode');
+        cfg.connectionMode = mode; await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ Connection mode set to **${mode === 'role-based' ? 'Role-Based' : 'Standard'}**.`);
+      }
+      if (sub === 'set-holding-channel') {
+        const ch = interaction.options.getChannel('channel');
+        if (ch.type !== ChannelType.GuildVoice && ch.type !== ChannelType.GuildStageVoice) return interaction.reply({ content: '❌ Must be a voice channel.', flags: MessageFlags.Ephemeral });
+        cfg.holdingChannelId = ch.id; await saveVcShuffleConfig(vcShuffleConfig);
+        return interaction.reply(`✅ Holding channel set to **${ch.name}**.`);
+      }
+    }
+
   } catch (err) {
     console.error('[command] error:', err);
     try {
@@ -1671,23 +2527,19 @@ async function main() {
     loadCameraConfig(),
     loadChannelIndexConfig(),
     loadAllDescriptions(),
+    loadVcShuffleConfig(),
     loadTR(),       // temp roles (was never loaded at startup)
     loadTRGrants(), // active temporary role grants (survive restarts)
     loadSticky(),   // sticky posts
     loadVcPw(),     // vc passwords (config + active locks)
-    jailModule.load(),
-    permGuard.load(),
-    serverLog.load(),
   ]);
   console.log('[startup] All configs loaded from MongoDB');
 
   client.once('clientReady', async () => {
     console.log(`[startup] Logged in as ${client.user.tag}`);
-    // A failed registration must not stop the sweepers below from starting.
-    await registerCommands().catch(err => console.error('[startup] Slash command registration failed:', err.message));
+    await registerCommands();
     startVcPwSweeper();
     startTempRoleSweeper();
-    userInfo.onReady().catch(err => console.error('[userinfo] onReady:', err.message));
     const guild = await client.guilds.fetch(GUILD_ID).catch(() => null);
     if (guild) {
       await guild.channels.fetch().catch(() => {});
@@ -1723,6 +2575,7 @@ const DISCORD_CLIENT_ID     = process.env.DISCORD_CLIENT_ID;
 const DISCORD_CLIENT_SECRET = process.env.DISCORD_CLIENT_SECRET;
 const SESSION_SECRET        = process.env.SESSION_SECRET || crypto.randomBytes(32).toString('hex');
 const REDIRECT_URI          = process.env.DISCORD_REDIRECT_URI || 'http://localhost:3000/auth/callback';
+const DASHBOARD_URL         = process.env.DASHBOARD_URL || 'http://localhost:3000';
 
 if (!DISCORD_CLIENT_ID || !DISCORD_CLIENT_SECRET)
   console.warn('[dashboard] DISCORD_CLIENT_ID or DISCORD_CLIENT_SECRET not set — OAuth login will fail.');
@@ -1753,7 +2606,7 @@ async function repostSticky(channel, content) {
   // Remove any old sticky copies the bot posted recently (survives restarts)
   const recent = await channel.messages.fetch({ limit: 25 }).catch(() => null);
   if (recent) {
-    const old = recent.filter(m => m.author.id === client.user.id && /^(-\n)?📌 /.test(m.content));
+    const old = recent.filter(m => m.author.id === client.user.id && m.content.startsWith('📌 '));
     for (const m of old.values()) await m.delete().catch(() => {});
   }
   const sent = await channel.send({ content: `📌 ${content}` });
@@ -2061,11 +2914,8 @@ function startWebServer() {
   }
 
   function requireAuth(req, res, next) {
-    if (!req.session?.userId) return res.redirect('/login');
-    // Re-check which servers the bot is in on every request, so kicks and invites show up without a new login.
-    // Skipped until ready, while the cache is still empty.
-    if (client.isReady()) req.session.allowedGuildIds = (req.session.adminGuildIds || req.session.allowedGuildIds || []).filter(id => client.guilds.cache.has(id));
-    return next();
+    if (req.session?.userId) return next();
+    return res.redirect('/login');
   }
 
   function resolveGuildId(req) {
@@ -2146,9 +2996,8 @@ function startWebServer() {
     }).join('');
     const navItems = [
       ['/', 'Overview'], ['/camera', 'Camera Policy'], ['/camera/setup/1', '✨ Camera Setup (guided)'], ['/channel-index', 'Channel Index'],
-      ['/sticky', 'Sticky Posts'],
-      ['/temproles', 'Temp Roles'], ['/vc-password', '🔐 VC Passwords'], ['/jail', '⛓️ Jail & Cage Match'],
-      ['/permissions', '🩺 Permissions'],
+      ['/speed-match', 'Speed Match'], ['/sticky', 'Sticky Posts'],
+      ['/temproles', 'Temp Roles'], ['/vc-password', '🔐 VC Passwords'],
     ];
     const sidebarLinks = navItems.map(([href, label]) =>
       `<a href="${href}${guildId ? '?guild='+guildId : ''}" ${currentPath === href ? 'class="active"' : ''}>${label}</a>`
@@ -2230,11 +3079,9 @@ ${DASH_CSS}
       const guildsRes = await fetch('https://discord.com/api/users/@me/guilds', { headers: { Authorization: `Bearer ${tokenData.access_token}` } });
       const guilds = await guildsRes.json();
       const ADMIN = 0x8;
-      const adminGuildIds = (Array.isArray(guilds) ? guilds : [])
-        .filter(g => (parseInt(g.permissions) & ADMIN) === ADMIN)
+      const allowedGuildIds = (Array.isArray(guilds) ? guilds : [])
+        .filter(g => (parseInt(g.permissions) & ADMIN) === ADMIN && client.guilds.cache.has(g.id))
         .map(g => g.id);
-      const allowedGuildIds = adminGuildIds.filter(id => client.guilds.cache.has(id));
-      req.session.adminGuildIds = adminGuildIds;
       req.session.userId = user.id;
       req.session.userTag = user.username;
       req.session.allowedGuildIds = allowedGuildIds;
@@ -2258,49 +3105,25 @@ ${DASH_CSS}
       body: `<div class="card"><p>No servers found. Make sure the bot is installed in a server where you have Administrator.</p></div>` }));
     const guild = client.guilds.cache.get(guildId);
     const camCfg = cameraConfig[guildId] || {};
+    const vcCfg  = vcShuffleConfig[guildId] || {};
     const body = `
       <div class="page-title">OVERVIEW</div>
       <div class="page-sub">Welcome back, ${req.session.userTag}</div>
-      <div class="card">
-        <div class="card-title">Bot Repair</div>
-        <p>${{ fixed: '✅ Commands synced. Restart Discord (Ctrl+R).', posted: '✅ Panel posted.', nochannel: '⚠️ No channel I can post in.', failed: '❌ That failed. Check the bot console.' }[req.query.bot] || 'Slash commands missing? Start here. Settings are not touched.'}</p>
-        <form method="POST" action="/bot/fix" style="display:inline"><input type="hidden" name="guild" value="${guildId}"><button class="btn btn-primary" type="submit">🔧 Fix Commands</button></form>
-        <form method="POST" action="/bot/panel" style="display:inline"><input type="hidden" name="guild" value="${guildId}"><button class="btn btn-primary" type="submit">📨 Post Setup Panel</button></form>
-      </div>
       <div class="card">
         <div class="card-title">Server Stats</div>
         <table>
           <tr><td>Server</td><td><strong>${guild?.name || guildId}</strong></td></tr>
           <tr><td>Members</td><td>${guild?.memberCount ?? '—'}</td></tr>
           <tr><td>Camera Policy</td><td><span class="status-dot ${camCfg.enabled ? 'status-on' : 'status-off'}"></span>${camCfg.enabled ? 'Enabled' : 'Disabled'}</td></tr>
+          <tr><td>Speed Match</td><td><span class="status-dot ${vcCfg.enabled ? 'status-on' : 'status-off'}"></span>${vcCfg.enabled ? 'Running' : 'Idle'}</td></tr>
         </table>
       </div>
       <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(180px,1fr));gap:1rem;">
-        ${[['Camera Policy','/camera'],['Channel Index','/channel-index'],['Sticky Posts','/sticky'],['Temp Roles','/temproles'],['VC Passwords','/vc-password'],['Jail & Cage Match','/jail']]
-          .map(([label, href]) => `<a href="${href}?guild=${guildId}" style="text-decoration:none;"><div class="card" style="text-align:center;padding:1.25rem;cursor:pointer;" onmouseover="this.style.borderColor='var(--magenta)'" onmouseout="this.style.borderColor=''"><div style="font-size:1.5rem;margin-bottom:.5rem">${{'/camera':'📷','/channel-index':'📋','/sticky':'📌','/temproles':'🎭','/vc-password':'🔐','/jail':'⛓️'}[href]}</div><div style="font-size:.8rem;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)">${label}</div></div></a>`)
+        ${[['Camera Policy','/camera'],['Channel Index','/channel-index'],['Speed Match','/speed-match'],['Sticky Posts','/sticky'],['Temp Roles','/temproles'],['VC Passwords','/vc-password']]
+          .map(([label, href]) => `<a href="${href}?guild=${guildId}" style="text-decoration:none;"><div class="card" style="text-align:center;padding:1.25rem;cursor:pointer;" onmouseover="this.style.borderColor='var(--magenta)'" onmouseout="this.style.borderColor=''"><div style="font-size:1.5rem;margin-bottom:.5rem">${{'/camera':'📷','/channel-index':'📋','/speed-match':'💨','/sticky':'📌','/temproles':'🎭','/vc-password':'🔐'}[href]}</div><div style="font-size:.8rem;font-weight:600;letter-spacing:.05em;text-transform:uppercase;color:var(--muted)">${label}</div></div></a>`)
           .join('')}
       </div>`;
     res.send(renderLayout({ title: 'Overview', guildId, currentPath: '/', allowedGuildIds, username: req.session.userTag, body }));
-  });
-
-  // ── join panel / fix commands ─────────────────────────────────────────
-  app.post('/bot/:action', async (req, res) => {
-    const guildId = req.body.guild;
-    const guild = (req.session.allowedGuildIds || []).includes(guildId) && client.guilds.cache.get(guildId);
-    if (!guild) return res.status(403).send('Not allowed');
-    let note;
-    try {
-      if (req.params.action === 'fix') note = await welcome.fixCommands(guildId);
-      else if (req.params.action === 'panel') {
-        const ch = await welcome.postPanel(guild);
-        note = ch ? 'posted' : 'nochannel';
-      } else return res.status(404).send('Not found');
-    } catch (err) {
-      console.error('[welcome] dashboard:', err);
-      note = 'failed';
-    }
-    const result = note === 'posted' || note === 'nochannel' || note === 'failed' ? note : 'fixed';
-    res.redirect(`/?guild=${guildId}&bot=${result}`);
   });
 
   // ── camera policy ─────────────────────────────────────────────────────
@@ -2417,7 +3240,6 @@ ${DASH_CSS}
     const er = req.body['exemptRoles-roles'] || req.body.exemptRoles;
     cameraConfig[guildId].exemptRoles = er ? (Array.isArray(er) ? er : [er]) : [];
     await saveCameraConfig(cameraConfig);
-    dropExemptWarnings(client.guilds.cache.get(guildId)).catch(() => {});
     res.redirect(`/camera?guild=${guildId}&flash=${encodeURIComponent('✅ Exempt roles saved.')}`);
   });
 
@@ -2665,7 +3487,6 @@ ${DASH_CSS}
     } else if (step === 3) {
       const roleIds = new Set(L.roles.map(r => r.id));
       cfg.exemptRoles = wizArr(req.body.roles).filter(id => roleIds.has(id));
-      dropExemptWarnings(client.guilds.cache.get(guildId)).catch(() => {});
     } else if (step === 4) {
       const textIds = new Set(L.text.map(c => c.id));
       const chId = String(req.body.announcementChannelId || '');
@@ -2789,7 +3610,98 @@ ${DASH_CSS}
     }
   });
 
-  // ── sticky posts ──────────────────────────────────────────────────────
+  // ── speed match ───────────────────────────────────────────────────────
+  app.get('/speed-match', (req, res) => {
+    const guildId = resolveGuildId(req);
+    const allowedGuildIds = req.session.allowedGuildIds || [];
+    if (!guildId) return res.redirect('/');
+    const cfg = ensureVcShuffleGuildConfig(guildId);
+    const guild = client.guilds.cache.get(guildId);
+    const state = shuffleState.get(guildId);
+    const flash = req.query.flash ? `<div class="flash ${req.query.flash.includes('❌')?'flash-err':'flash-ok'}">${decodeURIComponent(req.query.flash)}</div>` : '';
+    const running = cfg.enabled;
+    const nextAt = state?.nextShuffleAt ? new Date(state.nextShuffleAt).toLocaleTimeString() : '—';
+    const textChannels  = guild ? [...guild.channels.cache.values()].filter(c=>c.type===ChannelType.GuildText).sort((a,b)=>a.name.localeCompare(b.name)) : [];
+    const voiceChannels = guild ? [...guild.channels.cache.values()].filter(c=>c.type===ChannelType.GuildVoice||c.type===ChannelType.GuildStageVoice).sort((a,b)=>a.name.localeCompare(b.name)) : [];
+    const categories    = guild ? [...guild.channels.cache.values()].filter(c=>c.type===ChannelType.GuildCategory).sort((a,b)=>a.rawPosition-b.rawPosition) : [];
+    const statCard = (icon,label,val) => `<div class="card" style="text-align:center;padding:1rem;"><div style="font-size:1.75rem;margin-bottom:.2rem;">${icon}</div><div style="font-size:.65rem;letter-spacing:.1em;text-transform:uppercase;color:var(--muted);">${label}</div><div style="font-size:1rem;font-weight:600;margin-top:.2rem;">${val}</div></div>`;
+    const body = `
+      <div class="page-title">SPEED MATCH</div>
+      <div class="page-sub">HIGH-SPEED CONNECTION — speed matching event management.</div>
+      ${flash}
+      <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:1rem;margin-bottom:1.5rem;">
+        ${statCard(running?'🟢':'🔴','Status',running?'Running':'Idle')}
+        ${statCard('🔄','Round','#'+(state?.roundNumber??0))}
+        ${statCard('🤝','Pairs Made',state?.pairHistory?.size??0)}
+        ${statCard('⏱','Next Bell',running?nextAt:'—')}
+      </div>
+      <div class="card"><div class="card-title">Session Controls</div>
+        <p style="font-size:.8rem;color:var(--muted);margin-bottom:1rem;">Interval: <strong>${cfg.minIntervalMinutes}–${cfg.maxIntervalMinutes} min</strong></p>
+        <div style="display:flex;gap:.75rem;flex-wrap:wrap;">
+          <form method="POST" action="/speed-match/start?guild=${guildId}"><button type="submit" class="btn btn-primary" ${running?'disabled':''}>▶️ Start Session</button></form>
+          <form method="POST" action="/speed-match/bell?guild=${guildId}"><button type="submit" class="btn btn-ghost" ${!running?'disabled':''}>🔔 Ring Bell Now</button></form>
+          <form method="POST" action="/speed-match/stop?guild=${guildId}"><button type="submit" class="btn btn-danger" ${!running?'disabled':''}>⏹ End Session</button></form>
+        </div>
+      </div>
+      <form method="POST" action="/speed-match/config?guild=${guildId}">
+        <div class="card"><div class="card-title">Configuration</div>
+          <div class="form-row"><label>Lobby voice channel</label>
+            <select name="lobbyChannelId"><option value="">— select lobby —</option>${voiceChannels.map(c=>`<option value="${c.id}" ${cfg.lobbyChannelIds?.includes(c.id)?'selected':''}>🔊 ${c.name}</option>`).join('')}</select>
+          </div>
+          <div class="form-row"><label>Event category (temp rooms created here)</label>
+            <select name="eventCategoryId"><option value="">— select category —</option>${categories.map(c=>`<option value="${c.id}" ${cfg.eventCategoryId===c.id?'selected':''}>📁 ${c.name}</option>`).join('')}</select>
+          </div>
+          <div class="form-row"><label>Matchups / announcements channel</label>
+            <select name="matchupsChannelId"><option value="">— select channel —</option>${textChannels.map(c=>`<option value="${c.id}" ${cfg.matchupsChannelId===c.id?'selected':''}>#${c.name}</option>`).join('')}</select>
+          </div>
+          <div class="form-row"><label>Staff panel channel</label>
+            <select name="staffPanelChannelId"><option value="">— select channel —</option>${textChannels.map(c=>`<option value="${c.id}" ${cfg.staffPanelChannelId===c.id?'selected':''}>#${c.name}</option>`).join('')}</select>
+          </div>
+          <div class="form-row"><label>Min round interval (minutes)</label><input type="number" name="minIntervalMinutes" value="${cfg.minIntervalMinutes??3}" min="1" max="60"></div>
+          <div class="form-row"><label>Max round interval (minutes)</label><input type="number" name="maxIntervalMinutes" value="${cfg.maxIntervalMinutes??3}" min="1" max="60"></div>
+          <button type="submit" class="btn btn-primary">💾 Save Configuration</button>
+        </div>
+      </form>`;
+    res.send(renderLayout({ title:'Speed Match', guildId, currentPath:'/speed-match', allowedGuildIds, username:req.session.userTag, body }));
+  });
+
+  app.post('/speed-match/start', async (req, res) => {
+    const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
+    const cfg = ensureVcShuffleGuildConfig(guildId);
+    if (!cfg.lobbyChannelIds?.length) return res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('❌ Add a lobby channel first.')}`);
+    try { await startVcShuffle(client.guilds.cache.get(guildId), guildId, true); res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('✅ Session started!')}`); }
+    catch (err) { res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('❌ '+err.message)}`); }
+  });
+  app.post('/speed-match/bell', async (req, res) => {
+    const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
+    const guild = client.guilds.cache.get(guildId);
+    try {
+      const state = shuffleState.get(guildId);
+      if (state?.warningTimeoutId) { clearTimeout(state.warningTimeoutId); state.warningTimeoutId = null; }
+      await postBellMessage(guild, guildId); await runShuffleRound(guild, guildId); scheduleNextShuffle(guild, guildId); await refreshStaffPanel(guild, guildId);
+      res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('🔔 Bell rung!')}`);
+    } catch (err) { res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('❌ '+err.message)}`); }
+  });
+  app.post('/speed-match/stop', async (req, res) => {
+    const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
+    try { await stopVcShuffle(client.guilds.cache.get(guildId), guildId); res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('⏹ Session ended.')}`); }
+    catch (err) { res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('❌ '+err.message)}`); }
+  });
+  app.post('/speed-match/config', async (req, res) => {
+    const guildId = resolveGuildId(req); if (!guildId) return res.redirect('/');
+    const cfg = ensureVcShuffleGuildConfig(guildId);
+    if (req.body.lobbyChannelId && !cfg.lobbyChannelIds.includes(req.body.lobbyChannelId)) cfg.lobbyChannelIds.push(req.body.lobbyChannelId);
+    if (req.body.eventCategoryId !== undefined) cfg.eventCategoryId = req.body.eventCategoryId || null;
+    if (req.body.matchupsChannelId !== undefined) cfg.matchupsChannelId = req.body.matchupsChannelId || null;
+    if (req.body.staffPanelChannelId !== undefined) { cfg.staffPanelChannelId = req.body.staffPanelChannelId || null; cfg.staffPanelMessageId = null; }
+    const min = parseInt(req.body.minIntervalMinutes); const max = parseInt(req.body.maxIntervalMinutes);
+    if (!isNaN(min) && min>=1) cfg.minIntervalMinutes = min;
+    if (!isNaN(max) && max>=1) cfg.maxIntervalMinutes = max;
+    await saveVcShuffleConfig(vcShuffleConfig);
+    res.redirect(`/speed-match?guild=${guildId}&flash=${encodeURIComponent('✅ Configuration saved.')}`);
+  });
+
+    // ── sticky posts ──────────────────────────────────────────────────────
   app.get('/sticky', async (req, res) => {
     const guildId = resolveGuildId(req);
     const allowedGuildIds = req.session.allowedGuildIds || [];
@@ -3198,9 +4110,6 @@ ${DASH_CSS}
       res.redirect(`/vc-password?guild=${guildId}&flash=${encodeURIComponent('❌ ' + err.message)}`);
     }
   });
-
-  jailModule.routes(app, { renderLayout, resolveGuildId });
-  permCheck.routes(app, { renderLayout, resolveGuildId });
 
   // ── tos / privacy ─────────────────────────────────────────────────────
   app.get('/tos', (req, res) => {
