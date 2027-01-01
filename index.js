@@ -20,6 +20,7 @@ const waifu = require('./waifu');
 const welcome = require('./welcome');
 const prefix = require('./prefix');
 const autoPurge = require('./autopurge');
+const setupMenu = require('./setupmenu');
 
 // In your command registration array:
 // commands.push(...waifu.commands.map(c => c.toJSON()));
@@ -369,18 +370,7 @@ client.on('guildMemberUpdate', async (oldM, newM) => {
 //  SETUP MENU (/setup command)
 // ===========================================================================
 function buildMainMenuMessage() {
-  const embed = new EmbedBuilder().setColor(0x8a2be2).setTitle('⚙️ HIGH-SPEED CONNECTION BOT — Setup')
-    .setDescription('Select a feature to configure. Each module walks you through setup one step at a time.\n\n> Return here anytime with `/setup`.');
-  const moduleSelect = new StringSelectMenuBuilder().setCustomId('setup:main:select').setPlaceholder('Choose a feature to set up...')
-    .addOptions(
-      { label: 'Camera Policy — Guided Setup', description: 'Step-by-step walkthrough (recommended)',   value: 'camerawizard', emoji: '✨' },
-      { label: 'Camera Policy — Quick Edit',   description: 'Change one camera setting at a time',      value: 'camera',      emoji: '📷' },
-      { label: 'Temp Roles',      description: 'VC presence roles and timed button roles',         value: 'temproles',   emoji: '🎭' },
-      { label: 'VC Passwords',   description: 'Password-lock regular voice channels',            value: 'vcpassword',  emoji: '🔐' },
-      { label: 'Sticky Notes',    description: 'Messages that re-pin at the bottom of a channel', value: 'sticky',      emoji: '📌' },
-      { label: 'Channel Index',   description: 'Exclusions & descriptions for /channel-index',    value: 'chindex',     emoji: '#️⃣' },
-    );
-  return { embeds: [embed], components: [new ActionRowBuilder().addComponents(moduleSelect)] };
+  return setupMenu.mainMenu(DASHBOARD_LINK);
 }
 
 function buildCameraMenuMessage(guildId) {
@@ -605,6 +595,17 @@ client.on('interactionCreate', async (interaction) => {
     const guildId = interaction.guildId; const id = interaction.customId;
 
     if (id === 'setup:main') return interaction.update(buildMainMenuMessage());
+    if (id.startsWith('setup:guide:')) return interaction.update(setupMenu.guide(id.split(':')[2], DASHBOARD_LINK, guildId));
+    if (id.startsWith('setup:cmds:')) return interaction.update(setupMenu.commandList(commands, Number(id.split(':')[2])));
+    if (id.startsWith('setup:open:')) {
+      const v = id.split(':')[2];
+      if (v === 'camerawizard') return interaction.update(buildCamWizMessage(interaction.guild, 1));
+      if (v === 'temproles')    return interaction.update(buildTempRolesSetupMessage(guildId));
+      if (v === 'sticky')       return interaction.update(buildStickySetupMessage(guildId));
+      if (v === 'vcpassword')   return interaction.update(buildVcPwSetupMessage(guildId));
+      return;
+    }
+
     if (id === 'setup:main:select') {
       const v = interaction.values[0];
       if (v === 'camerawizard') return interaction.update(buildCamWizMessage(interaction.guild, 1));
@@ -1420,7 +1421,7 @@ client.on('interactionCreate', async (interaction) => {
           { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
           { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
           { name: '🩺 Permission Check', value: '`/permcheck` (Manage Server): what I am missing, and where.' },
-          { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge` (skips pinned messages) · `/autopurge every` `daily` `now` `off` `list` (timed)' },
+          { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge` (skips pinned messages) · `/autopurge timer` `every` `daily` `filters` `now` `off` `list`' },
         ).setFooter({ text: 'HIGH-SPEED CONNECTION BOT · Made with 🖤' });
       return interaction.reply({ embeds: [embed] });
     }

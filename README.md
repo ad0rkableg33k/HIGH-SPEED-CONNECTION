@@ -21,7 +21,7 @@ or the web dashboard. Node.js, discord.js, MongoDB.
 | Community pool | `/pool total \| setup \| add \| spend \| undo \| goal` |
 | Channel index | `/channel-index` `/export-channels` |
 | Lookups and moderation | `/userinfo` `/roleinfo` `/serverinfo` `/botinfo` `/purge` (skips pinned messages) |
-| Timed purges | `/autopurge every \| daily \| now \| off \| list` |
+| Timed purges | `/autopurge timer \| every \| daily \| filters \| now \| off \| list` |
 | Neko | `/neko` `/nekos` `/nsfw` `/nekohelp` |
 | Waifu | `/waifu` `/waifuhelp` |
 | General | `/help` `/setup` |
