@@ -10,6 +10,7 @@ const { MongoClient } = require('mongodb');
 const poolModule = require('./pool');
 const stickyCommand = require('./sticky-command');
 const nekoModule = require('./neko');
+const nsfwModule = require('./nsfw');
 const jailModule = require('./jail');
 const permCheck = require('./permcheck');
 const permGuard = require('./permguard');
@@ -1333,6 +1334,7 @@ const commands = [
     .addSubcommand(sub => sub.setName('status').setDescription('List locked voice channels (Manage Server)'))
     .addSubcommand(sub => sub.setName('panel').setDescription('Post the Enter Password panel in this channel (Manage Server)')),
   ...nekoModule.commands,
+  ...nsfwModule.commands,
    ...waifu.commands,
   ...jailModule.commands,
   ...permGuard.commands,
@@ -1345,6 +1347,7 @@ const commands = [
 
 poolModule.init(client, () => db);
 nekoModule.init(client);
+nsfwModule.init(client);
 waifu.init(client);
 // Sync Guard shares the jail's staff log, and keeps the jail's own lock-outs and channels out of its way.
 permGuard.init(client, () => db, {
@@ -1404,7 +1407,7 @@ client.on('interactionCreate', async (interaction) => {
           { name: '🔞 Slash commands missing?', value: 'This bot is labeled 18+. Use slash commands in age-restricted channels, or the server owner can mark the whole server 18+ (members under 18 lose access). Text commands work without that.' },
           { name: '💬 Text Commands', value: 'Every command also works as `!name` or `@mention name`, if slash commands fail. Extras: `ping` `fix` `permcheck` `jail setup/reset/delete`' },
           { name: '📋 General',        value: '`/help` `/agehelp` `/botinfo` `/serverinfo` `/userinfo` `/roleinfo`' },
-         { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` (NSFW) · `/nekohelp` · `/waifu` (nekos.best, or NSFW gifs) · `/waifuhelp` (guide)' },
+                  { name: '🐱 Neko & Waifu', value: '`/neko` (SFW) · `/nekos` `/nsfw` (age-restricted channels) · `/nekohelp` · `/waifu` (nekos.best, or NSFW gifs) · `/waifuhelp` (guide)' },
           { name: '#️⃣ Channel Index',  value: '`/channel-index` `/export-channels`' },
           { name: '📷 Camera Policy',  value: '`/camera-setup` (guided) · `/camera-policy` `/camera-status` `/camera-monitor` `/camera-exempt-role` `/camera-timing` `/camera-announcement`' },
           { name: '🔐 VC Passwords',   value: '`/vc-password set` `clear` `status` `panel`' },
