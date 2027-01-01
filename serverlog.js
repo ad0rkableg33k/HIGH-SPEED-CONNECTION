@@ -265,7 +265,7 @@ async function onDelete(d) {
   await wait(1200); // the audit entry for a moderator's delete arrives a moment later
   const mod = recent(d.guild_id, e => e.action === A.MessageDelete && e.extra?.channel?.id === d.channel_id && (!m?.authorId || e.targetId === m.authorId), 15000);
   const purge = notes.find(n => n.kind === 'purge' && n.guildId === d.guild_id && n.channelId === d.channel_id && Date.now() - n.at < 30000);
-  const deletedBy = purge ? `${mention(purge.userId)} (via \`/purge\`)` : mod ? mention(mod.executorId) : m ? 'the author, or a bot (no moderator delete found)' : 'unknown';
+  const deletedBy = purge ? `${mention(purge.userId)} (via \`${purge.via || '/purge'}\`)` : mod ? mention(mod.executorId) : m ? 'the author, or a bot (no moderator delete found)' : 'unknown';
   const e = embedOf('messages', 'Message deleted').setDescription(`**Author:** ${mention(m?.authorId)}\n**Where:** <#${d.channel_id}>\n**Deleted by:** ${deletedBy}`);
   if (contentIntent()) e.addFields({ name: 'Content', value: m ? contentField(m.content) : '*Not cached (sent before I started watching, or too old).*' });
   if (m?.attachments?.length) e.addFields({ name: 'Attachments', value: trunc(m.attachments.map(a => `${a.name} (${Math.round(a.size / 1024)} KB)`).join('\n'), 1000) });
@@ -280,7 +280,7 @@ async function onBulk(d) {
   await wait(1200);
   const purge = notes.find(n => n.kind === 'purge' && n.guildId === d.guild_id && n.channelId === d.channel_id && Date.now() - n.at < 60000);
   const mod = recent(d.guild_id, e => e.action === A.MessageBulkDelete && e.targetId === d.channel_id, 20000);
-  const by = purge ? `${mention(purge.userId)} (via \`/purge\`)` : mod ? mention(mod.executorId) : 'unknown';
+  const by = purge ? `${mention(purge.userId)} (via \`${purge.via || '/purge'}\`)` : mod ? mention(mod.executorId) : 'unknown';
   const known = msgs.filter(x => x.m);
   const e = embedOf('messages', `${d.ids.length} messages deleted at once`).setDescription(`**Where:** <#${d.channel_id}>\n**Deleted by:** ${by}\n**Saved text:** ${known.length} of ${d.ids.length} (the rest weren't cached)`);
   const lines = known.sort((a, b) => a.m.createdTs - b.m.createdTs).map(({ m }) => `[${new Date(m.createdTs).toISOString().slice(0, 19).replace('T', ' ')}] ${m.authorName || m.authorId}: ${m.content || '(no text)'}${m.attachments.length ? ` [${m.attachments.map(a => a.name).join(', ')}]` : ''}`);
