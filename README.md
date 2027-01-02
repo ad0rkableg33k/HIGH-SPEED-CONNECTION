@@ -17,6 +17,7 @@ or the web dashboard. Node.js, discord.js, MongoDB.
 | Cage Match and Public Viewing | `/jail-setup` (pick the mode) `/cagematch` |
 | Sync Guard | `/syncguard add` `remove` `list` `now` |
 | Server Log | `/logs setup` `status` `route` `ignore` `test` |
+| Swear jar | `/swearjar setup \| leaderboard \| reset \| addword \| removeword \| words` (needs `MESSAGE_CONTENT_INTENT=true`) |
 | Sticky notes | `/sticky set \| edit \| remove \| list` |
 | Community pool | `/pool total \| setup \| add \| spend \| undo \| goal` |
 | Channel index | `/channel-index` `/export-channels` |
@@ -43,7 +44,7 @@ Speed Match is hibernating. See `other/speed-match/`.
    | `SESSION_SECRET` | recommended | Keeps logins across restarts |
    | `DASHBOARD_URL` | optional | Link shown in `/help` |
    | `PORT` | optional | Default 3000 |
-   | `MESSAGE_CONTENT_INTENT` | optional | Set to `true` so the server log can show what edited and deleted messages said (see Server Log) |
+   | `MESSAGE_CONTENT_INTENT` | optional | Set to `true` for the swear jar, and so the server log can show what edited and deleted messages said (see Server Log) |
    | `WAIFU_IM_API_KEY` | optional | Makes `/waifu` use waifu.im by default (its newer API probably wants a key) |
    | `FLUXPOINT_API_KEY` | optional | Turns on the Fluxpoint NSFW gif source in `/waifu` |
 

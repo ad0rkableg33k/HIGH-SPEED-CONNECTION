@@ -21,6 +21,7 @@ const welcome = require('./welcome');
 const prefix = require('./prefix');
 const autoPurge = require('./autopurge');
 const setupMenu = require('./setupmenu');
+const swearJar = require('./swearjar');
 
 // In your command registration array:
 // commands.push(...waifu.commands.map(c => c.toJSON()));
@@ -85,7 +86,7 @@ const client = new Client({
     GatewayIntentBits.GuildMessages,
     GatewayIntentBits.GuildModeration,           // bans + the live audit-log feed used by the server log
     GatewayIntentBits.AutoModerationExecution,   // AutoMod hits for the server log
-    ...(process.env.MESSAGE_CONTENT_INTENT === 'true' ? [GatewayIntentBits.MessageContent] : []), // privileged: lets the server log show what messages said
+    ...(process.env.MESSAGE_CONTENT_INTENT === 'true' ? [GatewayIntentBits.MessageContent] : []), // privileged: swear jar, and message text in the server log
     ...(process.env.PRESENCE_INTENT === 'true' ? [GatewayIntentBits.GuildPresences] : []),
   ],
 });
@@ -1344,6 +1345,7 @@ const commands = [
   poolModule.command,
   stickyCommand.command,
   autoPurge.command,
+  swearJar.command,
 ].map(cmd => cmd.toJSON());
 
 poolModule.init(client, () => db);
@@ -1370,6 +1372,7 @@ jailModule.init(client, () => db, {
   },
 });
 stickyCommand.init(client, () => stickyCache, saveSticky);
+swearJar.init(client, () => db);
 autoPurge.init(client, () => db, (guildId, channelId, userId) =>
   serverLog.note(guildId, { kind: 'purge', channelId, userId, via: '/autopurge' }));
 welcome.init(client, { token: TOKEN, commands, setupMenu: buildMainMenuMessage });
@@ -1421,6 +1424,7 @@ client.on('interactionCreate', async (interaction) => {
           { name: '💜 Community Pool', value: '`/pool total` · `setup` `add` `spend` `undo` `goal` (Manage Server)' },
           { name: '🎭 Temp Roles',     value: 'VC roles and role buttons, via `/setup` or the Dashboard' },
           { name: '🩺 Permission Check', value: '`/permcheck` (Manage Server): what I am missing, and where.' },
+          { name: '🫙 Swear Jar',      value: '`/swearjar leaderboard` · `setup` `reset` `addword` `removeword` `words` (Manage Server)' },
           { name: '🛠️ Admin',          value: '`/setup` (config menu) · `/purge` (skips pinned messages) · `/autopurge timer` `every` `daily` `filters` `now` `off` `list`' },
         ).setFooter({ text: 'HIGH-SPEED CONNECTION BOT · Made with 🖤' });
       return interaction.reply({ embeds: [embed] });
