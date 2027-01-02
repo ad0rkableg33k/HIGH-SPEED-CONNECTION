@@ -135,27 +135,63 @@ const recent = (gid, pred, ms = 20000) => ring(gid).filter(e => Date.now() - e.a
 const notes = [];
 function note(guildId, n) { notes.push({ at: Date.now(), guildId, ...n }); while (notes.length > 50) notes.shift(); }
 
-function fmtValue(key, v) {
+// Discord sends raw settings and IDs. Turn them into something a person can read, and drop the rest.
+const NOISE = new Set(['permission_overwrites', 'flags', 'position', 'id', 'guild_id', 'application_id', 'version', 'format_type', 'uses', 'sort_value']);
+const CHANNEL_KINDS = { 0: 'Text', 2: 'Voice', 4: 'Category', 5: 'Announcement', 10: 'Announcement thread', 11: 'Thread', 12: 'Private thread', 13: 'Stage', 15: 'Forum', 16: 'Media' };
+const LABELS = {
+  parent_id: 'Category', nsfw: 'Age-restricted', rate_limit_per_user: 'Slowmode', default_auto_archive_duration: 'Auto-archive',
+  auto_archive_duration: 'Auto-archive', nick: 'Nickname', hoist: 'Shown separately', exempt_roles: 'Exempt roles', exempt_channels: 'Exempt channels',
+};
+const labelOf = key => LABELS[key] || key.replace(/_id$|_hash$/, '').replace(/_/g, ' ').replace(/^./, c => c.toUpperCase());
+
+function nameOfId(guild, id) {
+  if (guild.channels.cache.has(id)) return guild.channels.cache.get(id).type === 4 ? guild.channels.cache.get(id).name : `<#${id}>`;
+  if (guild.roles?.cache.has(id)) return `<@&${id}>`;
+  if (guild.members.cache.has(id)) return `<@${id}>`;
+  return null;
+}
+function fmtValue(key, v, guild) {
   if (v === null || v === undefined || v === '') return '—';
   if (key === 'communication_disabled_until') return `<t:${unix(Date.parse(v))}:R>`;
-  if (Array.isArray(v)) return trunc(v.map(x => x?.name ?? x?.id ?? JSON.stringify(x)).join(', ') || '—', 200);
-  if (typeof v === 'object') return trunc(JSON.stringify(v), 200);
+  if (typeof v === 'boolean') return v ? 'yes' : 'no';
+  if (key === 'type') return CHANNEL_KINDS[v] || String(v);
+  if (key === 'color') return v ? `#${Number(v).toString(16).padStart(6, '0')}` : 'none';
+  if (key === 'rate_limit_per_user') return v ? `${v}s` : 'off';
+  if (/auto_archive_duration$/.test(key)) return v >= 1440 ? `${v / 1440} day(s)` : `${v / 60} hour(s)`;
+  if (/_hash$/.test(key) || key === 'asset') return 'image';
+  if (Array.isArray(v)) {
+    if (!v.length) return '—';
+    const names = v.map(x => x?.name ?? (typeof x === 'object' ? null : /^\d{17,20}$/.test(x) ? nameOfId(guild, x) || 'since deleted' : x));
+    return names.some(n => n === null) ? `${v.length} item(s)` : trunc(names.join(', '), 200);
+  }
+  if (typeof v === 'object') return v.name ? trunc(v.name, 200) : 'updated';
+  if (/^\d{17,20}$/.test(v)) return nameOfId(guild, v) || 'since deleted';
   return trunc(v, 200);
 }
-function describeChanges(entry) {
+function describeChanges(entry, guild) {
   const out = [];
+  // Created or deleted things have only one side, so skip the arrows and the blank or default settings.
+  const oneSided = entry.actionType === 'Create' || entry.actionType === 'Delete';
   for (const c of entry.changes || []) {
     const key = c.key;
+    if (NOISE.has(key)) continue;
     if (['permissions', 'allow', 'deny'].includes(key)) {
       const o = BigInt(c.old ?? 0), n = BigInt(c.new ?? 0);
       const added = permNames(n & ~o), removed = permNames(o & ~n);
       const label = key === 'permissions' ? 'Permissions' : key === 'allow' ? 'Allowed' : 'Denied';
+      if (oneSided) { if (added.length || removed.length) out.push(`**${label}:** ${trunc((added.length ? added : removed).join(', '), 300)}`); continue; }
       if (added.length) out.push(`**${label} +:** ${trunc(added.join(', '), 300)}`);
       if (removed.length) out.push(`**${label} −:** ${trunc(removed.join(', '), 300)}`);
     } else if (key === '$add' || key === '$remove') {
       out.push(`${key === '$add' ? '➕' : '➖'} ${(c.new || []).map(r => `<@&${r.id}>`).join(' ') || '—'}`);
+    } else if (oneSided) {
+      const v = c.new ?? c.old;
+      if (v === null || v === undefined || v === '' || v === false || v === 0 && key !== 'type' || Array.isArray(v) && !v.length) continue;
+      if (key === 'type' && (!['Channel', 'Thread'].includes(entry.targetType) || entry.extra)) continue; // permission entries reuse "type"
+      out.push(`**${labelOf(key)}:** ${fmtValue(key, v, guild)}`);
     } else {
-      out.push(`**${key}:** ${fmtValue(key, c.old)} → ${fmtValue(key, c.new)}`);
+      const before = fmtValue(key, c.old, guild), after = fmtValue(key, c.new, guild);
+      out.push(`**${labelOf(key)}:** ${before === after ? 'updated' : `${before} → ${after}`}`);
     }
   }
   return out;
@@ -178,7 +214,7 @@ function onAudit(entry, guild) {
   if (!cfg) return;
   if (entry.executorId === client.user?.id && !cfg.logSelf) return; // the bot's own actions (the jail etc.) already have their own log
   let def = ACT.get(entry.action);
-  let changes = describeChanges(entry);
+  let changes = describeChanges(entry, guild);
 
   if (entry.action === A.MemberUpdate) { // a timeout, a server mute/deaf, or a nickname changed by someone
     const keys = (entry.changes || []).map(c => c.key);
@@ -194,7 +230,9 @@ function onAudit(entry, guild) {
   const [cat, emoji, label] = def;
   const e = new EmbedBuilder().setTitle(`${emoji} ${label}`);
   const lines = [`**By:** ${entry.executorId ? `<@${entry.executorId}> (${entry.executor?.username ?? 'unknown'})` : 'Unknown'}`];
-  const t = targetOf(entry);
+  // Something deleted can't be mentioned (it shows as #unknown), so name it.
+  const gone = entry.actionType === 'Delete' && (entry.changes || []).find(c => c.key === 'name')?.old;
+  const t = gone ? `${entry.targetType === 'Channel' ? '#' : ''}${gone}` : targetOf(entry);
   if (t) lines.push(`**Target:** ${t}`);
   if (entry.extra) {
     if (entry.extra.count) lines.push(`**Count:** ${entry.extra.count}`);
@@ -206,7 +244,7 @@ function onAudit(entry, guild) {
   }
   if (entry.reason) lines.push(`**Reason:** ${trunc(entry.reason, 400)}`);
   e.setDescription(lines.join('\n'));
-  if (changes.length) e.addFields({ name: 'Changes', value: trunc(changes.slice(0, 10).join('\n'), 1024) });
+  if (changes.length) e.addFields({ name: entry.actionType === 'Update' ? 'Changes' : 'Details', value: trunc(changes.slice(0, 10).join('\n'), 1024) });
   emit(guild, cat, e);
 }
 
